@@ -18,9 +18,11 @@ type turnState struct {
 	stopping   bool // a cancelled or stopped turn waits for session/prompt to return
 	turnBytes  int
 	chatBytes  int
+	chatFull   bool                     // a turn stopped at the chat limit; no further turns
 	pending    map[string]*pendingInput // by toolCallId or elicitation request id
 	answered   map[string]bool          // ids answered in the active turn
 	stopGen    int                      // invalidates kill timers of earlier stops
+	content    turnContent
 }
 
 type pendingKind int
@@ -65,7 +67,7 @@ func (h *Host) precondition(ch *channel, a ahptypes.StateAction) string {
 			return "the previous turn is still stopping"
 		case len(a.Message.Attachments) > 0:
 			return "attachments are not supported by sbx-ahp"
-		case s.turn.chatBytes >= chatContentLimit:
+		case s.turn.chatFull || s.turn.chatBytes >= chatContentLimit:
 			return "this chat has reached sbx-ahp's 3 MiB limit; start a new session"
 		case !s.port.CanAccept():
 			return "the session is not ready"
@@ -118,6 +120,7 @@ func (h *Host) effect(ch *channel, a ahptypes.StateAction) {
 		s.turn.turnBytes = 0
 		s.turn.pending = map[string]*pendingInput{}
 		s.turn.answered = map[string]bool{}
+		s.turn.content = turnContent{tools: map[string]*toolTrack{}}
 		s.port.Prompt(a.TurnId, a.Message.Text)
 	case *ahptypes.ChatTurnCancelledAction:
 		h.stopTurn(s)
@@ -147,6 +150,12 @@ func (h *Host) effect(ch *channel, a ahptypes.StateAction) {
 func (h *Host) stopTurn(s *session) {
 	h.cancelPending(s)
 	s.turn.active = ""
+	h.beginStop(s)
+}
+
+// beginStop sends ACP session/cancel for a turn that already ended in AHP
+// state, and kills the agent if session/prompt does not return in time.
+func (h *Host) beginStop(s *session) {
 	s.turn.stopping = true
 	s.turn.stopGen++
 	gen := s.turn.stopGen

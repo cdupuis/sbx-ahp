@@ -20,7 +20,9 @@ import (
 	"github.com/cdupuis/sbx-ahp/internal/host"
 	"github.com/cdupuis/sbx-ahp/internal/instance"
 	"github.com/cdupuis/sbx-ahp/internal/keepalive"
+	"github.com/cdupuis/sbx-ahp/internal/sbx"
 	"github.com/cdupuis/sbx-ahp/internal/server"
+	"github.com/cdupuis/sbx-ahp/internal/session"
 	"github.com/cdupuis/sbx-ahp/internal/token"
 )
 
@@ -82,6 +84,11 @@ func serve(ctx context.Context, args []string, env config.Env, factory clientFac
 	}
 	killOrphans(ctx, clients, log)
 
+	byBackend := map[string]sbx.Client{}
+	for _, client := range clients {
+		byBackend[client.Backend()] = client
+	}
+	launcher := &session.Launcher{Clients: byBackend, Version: readBuild().version, Logger: log}
 	hostCtx, stopHost := context.WithCancel(context.Background())
 	defer stopHost()
 	h := host.New(host.Options{
@@ -89,7 +96,9 @@ func serve(ctx context.Context, args []string, env config.Env, factory clientFac
 		Version:                readBuild().version,
 		MaxSessionsPerSandbox:  c.MaxSessionsPerSandbox,
 		MaxTerminalsPerSandbox: c.MaxTerminalsPerSandbox,
+		Launcher:               launcher,
 	})
+	launcher.Host = h
 	go h.Run(hostCtx)
 
 	cat := catalog.New(catalog.Options{
@@ -137,6 +146,8 @@ func serve(ctx context.Context, args []string, env config.Env, factory clientFac
 		_ = httpServer.Close()
 		h.CloseAll(websocket.StatusGoingAway, "sbx-ahp is shutting down")
 		stopCatalog()
+		h.Shutdown()
+		launcher.Shutdown()
 		srv.Wait()
 		close(finished)
 	}()

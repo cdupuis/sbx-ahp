@@ -3,6 +3,7 @@ module github.com/cdupuis/sbx-ahp
 go 1.27.0
 
 require (
+	github.com/coder/acp-go-sdk v0.20.0
 	github.com/coder/websocket v1.8.15
 	github.com/docker/sandbox-kit-spec/v3 v3.0.0-m.14
 	github.com/docker/sandbox-sdk/go v0.0.0-20261210174137-a6aa74e593ba

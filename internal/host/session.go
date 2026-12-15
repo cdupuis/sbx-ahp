@@ -53,8 +53,10 @@ type SessionPort interface {
 	AnswerInput(requestID string, answer InputAnswer)
 	// Cancel sends ACP session/cancel.
 	Cancel()
-	// Kill ends the agent process.
+	// Kill sends kill to the agent process.
 	Kill()
+	// Dispose sends term to the agent process, then kill after a grace period.
+	Dispose()
 }
 
 type session struct {
@@ -70,6 +72,7 @@ type session struct {
 	chat        *ahptypes.ChatState
 	lastSummary summaryFields
 	turn        turnState
+	title       titleState
 }
 
 type summaryFields struct {
@@ -358,7 +361,10 @@ func (h *Host) disposeSession(uri string) *rpcErr {
 	if s == nil || s.disposed {
 		return &rpcErr{code: ahptypes.ErrorCodeNotFound, message: "no session " + uri}
 	}
-	h.removeSession(s)
+	if s.turn.active != "" {
+		h.stopTurn(s)
+	}
+	h.removeSession(s, true)
 	return nil
 }
 
@@ -367,13 +373,17 @@ func (h *Host) endSession(s *session, errorType, message string) {
 	if s.turn.active != "" {
 		h.endTurnWithError(s, errorType, message)
 	}
-	h.removeSession(s)
+	h.removeSession(s, false)
 }
 
-func (h *Host) removeSession(s *session) {
+func (h *Host) removeSession(s *session, graceful bool) {
 	h.cancelPending(s)
 	if s.port != nil {
-		s.port.Kill()
+		if graceful {
+			s.port.Dispose()
+		} else {
+			s.port.Kill()
+		}
 	}
 	s.disposed = true
 	s.phase = PhaseDisposed

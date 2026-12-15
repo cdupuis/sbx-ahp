@@ -1,0 +1,784 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/microsoft/agent-host-protocol/clients/go/ahp"
+	"github.com/microsoft/agent-host-protocol/clients/go/ahptypes"
+	"github.com/microsoft/agent-host-protocol/clients/go/ahpws"
+
+	"github.com/cdupuis/sbx-ahp/internal/testing/fakeacp"
+	"github.com/cdupuis/sbx-ahp/internal/testing/fakesbx"
+	"github.com/cdupuis/sbx-ahp/internal/token"
+)
+
+const gwWait = 10 * time.Second
+
+type gateway struct {
+	t   *testing.T
+	d   *fakesbx.Daemon
+	r   *running
+	url string
+	tok string
+
+	mu      sync.Mutex
+	agents  map[string]fakeacp.Config
+	reports []report
+	changed chan struct{}
+}
+
+type report struct{ sandbox, text string }
+
+// newGateway starts serve against a fake daemon with one running sandbox per
+// id, each named after its id and declaring the Claude ACP agent.
+func newGateway(t *testing.T, sandboxes ...string) *gateway {
+	t.Helper()
+	g := &gateway{t: t, d: fakesbx.New(t), agents: map[string]fakeacp.Config{}, changed: make(chan struct{})}
+	g.d.Programs = func(sandboxID string, argv []string) fakesbx.Program {
+		if argv[0] != "claude-agent-acp" {
+			return nil
+		}
+		g.mu.Lock()
+		cfg := g.agents[sandboxID]
+		g.mu.Unlock()
+		cfg.Report = func(s string) { g.report(sandboxID, s) }
+		return func(p *fakesbx.Proc) int {
+			c := cfg
+			env := p.Env
+			c.Getenv = func(k string) string { return env[k] }
+			return fakeacp.Run(c, p.Stdin, p.Stdout, p.Done)
+		}
+	}
+	for _, id := range sandboxes {
+		g.d.AddSandbox(fakesbx.Sandbox{ID: id, Name: id, Kits: claudeKits(t), WorkingDir: "/work/" + id})
+	}
+	socket := g.d.ServeUnix()
+	dir := privateDir(t)
+	g.r = startServe(t, testEnv(t), defaultFactory, serveArgs(socket, dir, "--log-level", "debug", "--max-sessions-per-sandbox", "20")...)
+	m := regexp.MustCompile(`listening on (ws://\S+/ahp)`).FindStringSubmatch(g.r.stderr.String())
+	if m == nil {
+		t.Fatalf("no listen address in:\n%s", g.r.stderr)
+	}
+	g.url = m[1]
+	tok, err := token.Load(filepath.Join(dir, "token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.tok = tok
+	return g
+}
+
+func (g *gateway) setAgent(sandbox string, cfg fakeacp.Config) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.agents[sandbox] = cfg
+}
+
+func (g *gateway) report(sandbox, text string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.reports = append(g.reports, report{sandbox, text})
+	close(g.changed)
+	g.changed = make(chan struct{})
+}
+
+// waitReport waits until the agent of a sandbox reported text.
+func (g *gateway) waitReport(sandbox, text string) {
+	g.t.Helper()
+	deadline := time.After(gwWait)
+	for {
+		g.mu.Lock()
+		for _, r := range g.reports {
+			if r.sandbox == sandbox && strings.Contains(r.text, text) {
+				g.mu.Unlock()
+				return
+			}
+		}
+		changed := g.changed
+		g.mu.Unlock()
+		select {
+		case <-changed:
+		case <-deadline:
+			g.t.Fatalf("agent of %s never reported %q", sandbox, text)
+		}
+	}
+}
+
+type gwClient struct {
+	*ahp.Client
+	t      *testing.T
+	events *ahp.EventStream
+}
+
+var uuidSeq atomic.Int64
+
+func newUUID() string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", uuidSeq.Add(1)) }
+
+func (g *gateway) client(id string) *gwClient {
+	g.t.Helper()
+	tr, err := ahpws.Connect(context.Background(), g.url, ahpws.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + g.tok}}, ReadLimit: 64 << 20})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	cfg := ahp.DefaultConfig()
+	cfg.SubscriptionBuffer = 1 << 16
+	cfg.DefaultRequestTimeout = gwWait
+	c, err := ahp.Connect(context.Background(), tr, cfg)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	g.t.Cleanup(func() { c.Shutdown(context.Background()) })
+	gc := &gwClient{Client: c, t: g.t, events: c.Events()}
+	if _, err := c.Initialize(context.Background(), id, []string{ahptypes.ProtocolVersion}, []string{ahptypes.RootResourceURI}); err != nil {
+		g.t.Fatal(err)
+	}
+	c.AttachSubscription(ahptypes.RootResourceURI)
+	return gc
+}
+
+func (c *gwClient) next(match func(ahp.ClientEvent) bool) ahp.ClientEvent {
+	c.t.Helper()
+	timer := time.NewTimer(gwWait)
+	defer timer.Stop()
+	for {
+		select {
+		case ev, ok := <-c.events.Events():
+			if !ok {
+				c.t.Fatal("event stream closed")
+			}
+			if match(ev) {
+				return ev
+			}
+		case <-timer.C:
+			c.t.Fatal("timed out waiting for an event")
+		}
+	}
+}
+
+func actionOf(ev ahp.ClientEvent) (ahptypes.ActionEnvelope, ahptypes.ActionType, bool) {
+	a, ok := ev.Event.(ahp.SubscriptionEventAction)
+	if !ok {
+		return ahptypes.ActionEnvelope{}, "", false
+	}
+	return a.Envelope, envType(a.Envelope), true
+}
+
+func envType(e ahptypes.ActionEnvelope) ahptypes.ActionType {
+	b, _ := json.Marshal(e.Action)
+	var probe struct {
+		Type ahptypes.ActionType `json:"type"`
+	}
+	_ = json.Unmarshal(b, &probe)
+	return probe.Type
+}
+
+// action waits for an action of one of the types on a channel.
+func (c *gwClient) action(channel string, types ...ahptypes.ActionType) ahptypes.ActionEnvelope {
+	c.t.Helper()
+	ev := c.next(func(ev ahp.ClientEvent) bool {
+		env, t, ok := actionOf(ev)
+		if !ok || env.Channel != channel {
+			return false
+		}
+		for _, want := range types {
+			if t == want {
+				return true
+			}
+		}
+		return false
+	})
+	env, _, _ := actionOf(ev)
+	return env
+}
+
+type sess struct {
+	uri, chat string
+}
+
+// session creates a session and waits until it is ready or failed.
+func (c *gwClient) session(provider string) (sess, ahptypes.SessionLifecycle) {
+	c.t.Helper()
+	id := newUUID()
+	s := sess{uri: "ahp-session:/" + id, chat: "ahp-chat:/" + id}
+	p := ahptypes.CreateSessionParams{Channel: s.uri}
+	if provider != "" {
+		p.Provider = &provider
+	}
+	if err := c.Request(context.Background(), "createSession", p, nil); err != nil {
+		c.t.Fatalf("createSession: %v", err)
+	}
+	res, _, err := c.Subscribe(context.Background(), s.uri)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if _, _, err := c.Subscribe(context.Background(), s.chat); err != nil {
+		c.t.Fatal(err)
+	}
+	lifecycle := res.Snapshot.State.Session.Lifecycle
+	if lifecycle == ahptypes.SessionLifecycleCreating {
+		env := c.action(s.uri, ahptypes.ActionTypeSessionReady, ahptypes.ActionTypeSessionCreationFailed)
+		lifecycle = ahptypes.SessionLifecycleReady
+		if envType(env) == ahptypes.ActionTypeSessionCreationFailed {
+			lifecycle = ahptypes.SessionLifecycleFailed
+		}
+	}
+	return s, lifecycle
+}
+
+func (c *gwClient) ready(provider string) sess {
+	c.t.Helper()
+	s, lifecycle := c.session(provider)
+	if lifecycle != ahptypes.SessionLifecycleReady {
+		c.t.Fatalf("session is %s", lifecycle)
+	}
+	return s
+}
+
+func (c *gwClient) dispatch(channel string, a any) {
+	c.t.Helper()
+	b, err := json.Marshal(a)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	var action ahptypes.StateAction
+	if err := json.Unmarshal(b, &action); err != nil {
+		c.t.Fatal(err)
+	}
+	if _, err := c.Dispatch(context.Background(), channel, action); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+var turnSeq atomic.Int64
+
+// prompt starts a turn and returns its id.
+func (c *gwClient) prompt(s sess, text string) string {
+	c.t.Helper()
+	turnID := fmt.Sprintf("t%d", turnSeq.Add(1))
+	c.dispatch(s.chat, &ahptypes.ChatTurnStartedAction{
+		Type: ahptypes.ActionTypeChatTurnStarted, TurnId: turnID, StartedAt: "2026-12-15T00:00:00.000Z",
+		Message: ahptypes.Message{Text: text, Origin: ahptypes.MessageOrigin{Kind: ahptypes.MessageKindUser}},
+	})
+	return turnID
+}
+
+var turnEnds = []ahptypes.ActionType{ahptypes.ActionTypeChatTurnComplete, ahptypes.ActionTypeChatError, ahptypes.ActionTypeChatTurnCancelled}
+
+// finish waits for the end of a turn, or for its rejection.
+func (c *gwClient) finish(s sess, turnID string) ahptypes.ActionEnvelope {
+	c.t.Helper()
+	ev := c.next(func(ev ahp.ClientEvent) bool {
+		env, t, ok := actionOf(ev)
+		if !ok || env.Channel != s.chat {
+			return false
+		}
+		if t == ahptypes.ActionTypeChatTurnStarted && env.RejectionReason != nil {
+			a, _ := env.Action.Value.(*ahptypes.ChatTurnStartedAction)
+			return a != nil && a.TurnId == turnID
+		}
+		for _, end := range turnEnds {
+			if t == end {
+				return turnOf(env) == turnID
+			}
+		}
+		return false
+	})
+	env, _, _ := actionOf(ev)
+	return env
+}
+
+func turnOf(env ahptypes.ActionEnvelope) string {
+	b, _ := json.Marshal(env.Action)
+	var probe struct {
+		TurnID string `json:"turnId"`
+	}
+	_ = json.Unmarshal(b, &probe)
+	return probe.TurnID
+}
+
+func (c *gwClient) chatState(s sess) *ahptypes.ChatState {
+	c.t.Helper()
+	res, _, err := c.Subscribe(context.Background(), s.chat)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return res.Snapshot.State.Chat
+}
+
+func (c *gwClient) sessionState(s sess) *ahptypes.SessionState {
+	c.t.Helper()
+	res, _, err := c.Subscribe(context.Background(), s.uri)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return res.Snapshot.State.Session
+}
+
+// lastTurnText joins the markdown of the last completed turn.
+func lastTurnText(chat *ahptypes.ChatState) string {
+	if len(chat.Turns) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, p := range chat.Turns[len(chat.Turns)-1].ResponseParts {
+		if m, ok := p.Value.(*ahptypes.MarkdownResponsePart); ok {
+			b.WriteString(m.Content)
+		}
+	}
+	return b.String()
+}
+
+func errorTypeOf(env ahptypes.ActionEnvelope) string {
+	if a, ok := env.Action.Value.(*ahptypes.ChatErrorAction); ok {
+		return a.Part.Error.ErrorType
+	}
+	return ""
+}
+
+func TestGatewayChatAndLogs(t *testing.T) {
+	g := newGateway(t, "a")
+	c := g.client("chat")
+	s := c.ready("")
+
+	res, _, err := c.Subscribe(context.Background(), s.chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := res.Snapshot.State.Chat
+	turnID := c.prompt(s, "echo s3cr3t-pr0mpt")
+	sawPart, sawDeltaAfterPart := false, false
+	for {
+		ev := c.next(func(ev ahp.ClientEvent) bool { env, _, ok := actionOf(ev); return ok && env.Channel == s.chat })
+		env, typ, _ := actionOf(ev)
+		ahp.ApplyActionToChat(local, env.Action)
+		switch typ {
+		case ahptypes.ActionTypeChatResponsePart:
+			sawPart = true
+		case ahptypes.ActionTypeChatDelta:
+			if !sawPart {
+				t.Fatal("chat/delta arrived before its chat/responsePart")
+			}
+			sawDeltaAfterPart = true
+		}
+		if typ == ahptypes.ActionTypeChatTurnComplete && turnOf(env) == turnID {
+			break
+		}
+		if typ == ahptypes.ActionTypeChatError {
+			t.Fatalf("turn failed: %+v", env.Action.Value)
+		}
+	}
+	if !sawDeltaAfterPart {
+		t.Fatal("no delta")
+	}
+	server := c.chatState(s)
+	if got := lastTurnText(server); got != "s3cr3t-pr0mpt" {
+		t.Fatalf("agent answered %q", got)
+	}
+	lb, _ := json.Marshal(local)
+	sb, _ := json.Marshal(server)
+	if string(lb) != string(sb) {
+		t.Fatalf("client state differs from the server snapshot:\nclient %s\nserver %s", lb, sb)
+	}
+
+	turnID = c.prompt(s, "garbage M4RK3R")
+	if env := c.finish(s, turnID); envType(env) != ahptypes.ActionTypeChatTurnComplete {
+		t.Fatalf("garbage turn ended with %s", envType(env))
+	}
+	logs := g.r.stderr.String()
+	for _, secret := range []string{g.tok, "s3cr3t-pr0mpt", "M4RK3R"} {
+		if strings.Contains(logs, secret) {
+			t.Errorf("the debug log contains %q", secret[:min(len(secret), 12)])
+		}
+	}
+	if !strings.Contains(logs, "level=DEBUG") {
+		t.Fatal("the log was not captured at debug level")
+	}
+}
+
+func TestGatewayPermissions(t *testing.T) {
+	g := newGateway(t, "a")
+	c := g.client("perm")
+	s := c.ready("")
+	turnID := c.prompt(s, "permission")
+	env := c.action(s.chat, ahptypes.ActionTypeChatToolCallReady)
+	ready := env.Action.Value.(*ahptypes.ChatToolCallReadyAction)
+	if len(ready.Options) != 3 || ready.Confirmed != nil {
+		t.Fatalf("toolCallReady %+v", ready)
+	}
+	c.action(s.uri, ahptypes.ActionTypeSessionInputNeededSet)
+	chat := c.chatState(s)
+	if !strings.Contains(string(mustMarshal(chat.ActiveTurn)), `"pending-confirmation"`) {
+		t.Fatalf("no pending-confirmation tool call: %s", mustMarshal(chat.ActiveTurn))
+	}
+	always := "allow-always"
+	confirm := &ahptypes.ChatToolCallConfirmedAction{Type: ahptypes.ActionTypeChatToolCallConfirmed, TurnId: turnID,
+		ToolCallId: ready.ToolCallId, Approved: true, SelectedOptionId: &always}
+	c.dispatch(s.chat, confirm)
+	c.dispatch(s.chat, confirm)
+	second := c.next(func(ev ahp.ClientEvent) bool {
+		env, typ, ok := actionOf(ev)
+		return ok && typ == ahptypes.ActionTypeChatToolCallConfirmed && env.RejectionReason != nil
+	})
+	if env, _, _ := actionOf(second); !strings.Contains(*env.RejectionReason, "already answered") {
+		t.Fatalf("second confirmation: %s", *env.RejectionReason)
+	}
+	c.finish(s, turnID)
+	g.waitReport("a", "permission allow-always")
+
+	turnID = c.prompt(s, "permission")
+	c.action(s.chat, ahptypes.ActionTypeChatToolCallReady)
+	c.dispatch(s.chat, &ahptypes.ChatTurnCancelledAction{Type: ahptypes.ActionTypeChatTurnCancelled, TurnId: turnID})
+	g.waitReport("a", "permission cancelled")
+	c.action(s.uri, ahptypes.ActionTypeSessionInputNeededRemoved)
+}
+
+func mustMarshal(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+func TestGatewayCancel(t *testing.T) {
+	g := newGateway(t, "a")
+	hold := make(chan struct{})
+	g.setAgent("a", fakeacp.Config{HoldCancel: hold})
+	c := g.client("cancel")
+	s := c.ready("")
+	turnID := c.prompt(s, "slow")
+	c.action(s.chat, ahptypes.ActionTypeChatDelta)
+	c.dispatch(s.chat, &ahptypes.ChatTurnCancelledAction{Type: ahptypes.ActionTypeChatTurnCancelled, TurnId: turnID})
+	g.waitReport("a", "cancel received")
+	next := c.prompt(s, "echo again")
+	env := c.finish(s, next)
+	if env.RejectionReason == nil || *env.RejectionReason != "the previous turn is still stopping" {
+		t.Fatalf("turn during stop: %+v", env)
+	}
+	close(hold)
+	deadline := time.Now().Add(gwWait)
+	for {
+		turnID = c.prompt(s, "echo again")
+		env = c.finish(s, turnID)
+		if env.RejectionReason == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("still refused: %s", *env.RejectionReason)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if envType(env) != ahptypes.ActionTypeChatTurnComplete {
+		t.Fatalf("turn after cancel ended with %s", envType(env))
+	}
+	for _, e := range c.chatState(s).Turns {
+		if e.Id == "" {
+			t.Fatal("turn without id")
+		}
+	}
+
+	turnID = c.prompt(s, "hang")
+	c.dispatch(s.chat, &ahptypes.ChatTurnCancelledAction{Type: ahptypes.ActionTypeChatTurnCancelled, TurnId: turnID})
+	start := time.Now()
+	for {
+		turnID = c.prompt(s, "echo after hang")
+		env = c.finish(s, turnID)
+		if env.RejectionReason != nil && strings.Contains(*env.RejectionReason, "the agent process ended") {
+			break
+		}
+		if time.Since(start) > 8*time.Second {
+			t.Fatalf("hung agent not ended: %v", env.RejectionReason)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if time.Since(start) > 7*time.Second {
+		t.Fatalf("killing the hung agent took %s", time.Since(start))
+	}
+}
+
+func TestGatewayMappings(t *testing.T) {
+	g := newGateway(t, "a")
+	c := g.client("maps")
+	s := c.ready("")
+
+	run := func(text string) (ahptypes.ActionEnvelope, *ahptypes.ChatState) {
+		t.Helper()
+		env := c.finish(s, c.prompt(s, text))
+		return env, c.chatState(s)
+	}
+	if env, chat := run("fs"); envType(env) != ahptypes.ActionTypeChatTurnComplete || lastTurnText(chat) != "fs error -32601" {
+		t.Errorf("fs: %s %q", envType(env), lastTurnText(chat))
+	}
+	if env, _ := run("refusal"); errorTypeOf(env) != "refusal" {
+		t.Errorf("refusal: %s %s", envType(env), errorTypeOf(env))
+	}
+	env, chat := run("maxtokens")
+	if envType(env) != ahptypes.ActionTypeChatTurnComplete || !strings.Contains(string(mustMarshal(chat.Turns[len(chat.Turns)-1])), "The agent stopped: max_tokens.") {
+		t.Errorf("maxtokens: %s", mustMarshal(chat.Turns[len(chat.Turns)-1]))
+	}
+	if _, chat := run("plan"); !strings.HasSuffix(lastTurnText(chat), "- [x] first\n- [ ] second\n") {
+		t.Errorf("plan: %q", lastTurnText(chat))
+	}
+	if _, chat := run("failtool"); !strings.Contains(string(mustMarshal(chat.Turns[len(chat.Turns)-1])), `"success":false`) {
+		t.Errorf("failtool: %s", mustMarshal(chat.Turns[len(chat.Turns)-1]))
+	}
+	if _, chat := run("image"); lastTurnText(chat) != "[image]" {
+		t.Errorf("image: %q", lastTurnText(chat))
+	}
+	if _, chat := run("tool"); !strings.Contains(string(mustMarshal(chat.Turns[len(chat.Turns)-1])), `"text":"a.txt"`) {
+		t.Errorf("tool: %s", mustMarshal(chat.Turns[len(chat.Turns)-1]))
+	}
+	c.finish(s, c.prompt(s, "title My Title"))
+	if st := c.sessionState(s); st.Title != "My Title" {
+		t.Errorf("title %q", st.Title)
+	}
+	env = c.finish(s, c.prompt(s, "crash"))
+	if errorTypeOf(env) != "agentExited" {
+		t.Fatalf("crash: %s %s", envType(env), errorTypeOf(env))
+	}
+	for _, turn := range c.chatState(s).Turns {
+		if strings.Contains(string(mustMarshal(turn)), "agentError") {
+			t.Fatal("crash also produced agentError")
+		}
+	}
+
+	g.setAgent("a", fakeacp.Config{FailInitialize: true})
+	failed, lifecycle := c.session("")
+	if lifecycle != ahptypes.SessionLifecycleFailed || c.sessionState(failed).CreationError.ErrorType != "agentInitializeFailed" {
+		t.Errorf("failed initialize: %s %+v", lifecycle, c.sessionState(failed).CreationError)
+	}
+	g.setAgent("a", fakeacp.Config{AuthRequired: true})
+	failed, _ = c.session("")
+	if e := c.sessionState(failed).CreationError; e == nil || e.ErrorType != "agentAuthRequired" {
+		t.Errorf("auth required: %+v", e)
+	}
+}
+
+func TestGatewayContentLimits(t *testing.T) {
+	g := newGateway(t, "a")
+	c := g.client("limits")
+	s := c.ready("")
+
+	env := c.finish(s, c.prompt(s, "flood"))
+	if errorTypeOf(env) != "contentLimitExceeded" {
+		t.Fatalf("flood ended with %s %s", envType(env), errorTypeOf(env))
+	}
+	g.waitReport("a", "cancel received")
+	chat := c.chatState(s)
+	if n := len(mustMarshal(chat.Turns[len(chat.Turns)-1])); n > 1<<20 {
+		t.Fatalf("flood turn stores %d bytes", n)
+	}
+	var echo ahptypes.ActionEnvelope
+	for range 50 {
+		echo = c.finish(s, c.prompt(s, "echo hi"))
+		if echo.RejectionReason == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if envType(echo) != ahptypes.ActionTypeChatTurnComplete {
+		t.Fatalf("echo after flood: %s %v", envType(echo), echo.RejectionReason)
+	}
+
+	if _, chat := func() (ahptypes.ActionEnvelope, *ahptypes.ChatState) {
+		e := c.finish(s, c.prompt(s, "bigtool"))
+		return e, c.chatState(s)
+	}(); true {
+		raw := string(mustMarshal(chat.Turns[len(chat.Turns)-1]))
+		if !strings.Contains(raw, "[cut by sbx-ahp]") || len(raw) > 20<<10 {
+			t.Fatalf("bigtool stored %d bytes, cut notice %v", len(raw), strings.Contains(raw, "[cut by sbx-ahp]"))
+		}
+	}
+
+	env = c.finish(s, c.prompt(s, "bigpermission"))
+	if errorTypeOf(env) != "contentLimitExceeded" {
+		t.Fatalf("bigpermission ended with %s", errorTypeOf(env))
+	}
+	g.waitReport("a", "permission cancelled")
+
+	m := c.ready("")
+	turnID := c.prompt(m, "manyperms")
+	g.waitReport("a", "permission cancelled")
+	deadline := time.Now().Add(gwWait)
+	for len(c.sessionState(m).InputNeeded) != 8 {
+		if time.Now().After(deadline) {
+			t.Fatalf("manyperms pending %d", len(c.sessionState(m).InputNeeded))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	c.dispatch(m.chat, &ahptypes.ChatTurnCancelledAction{Type: ahptypes.ActionTypeChatTurnCancelled, TurnId: turnID})
+
+	f := c.ready("")
+	refused := false
+	for range 10 {
+		for {
+			e := c.finish(f, c.prompt(f, "flood"))
+			if e.RejectionReason == nil || !strings.Contains(*e.RejectionReason, "still stopping") {
+				if e.RejectionReason != nil {
+					if !strings.Contains(*e.RejectionReason, "start a new session") {
+						t.Fatalf("refusal %q", *e.RejectionReason)
+					}
+					refused = true
+				}
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if refused {
+			break
+		}
+		if n := len(mustMarshal(c.chatState(f))); n > 3<<20 {
+			t.Fatalf("chat grew to %d bytes", n)
+		}
+	}
+	if !refused {
+		t.Fatal("repeated floods were never refused")
+	}
+}
+
+func TestGatewaySandboxIsolation(t *testing.T) {
+	g := newGateway(t, "a", "b")
+	g.setAgent("a", fakeacp.Config{SessionID: "same"})
+	g.setAgent("b", fakeacp.Config{SessionID: "same"})
+	c := g.client("iso")
+	a := c.ready("local:a")
+	b := c.ready("local:b")
+	before := mustMarshal(c.chatState(b))
+	c.finish(a, c.prompt(a, "echo only-a"))
+	if lastTurnText(c.chatState(a)) != "only-a" {
+		t.Fatal("A did not answer")
+	}
+	c.finish(a, c.prompt(a, "foreign other-session"))
+	g.waitReport("a", "foreign permission: cancelled")
+	if text := string(mustMarshal(c.chatState(a))); strings.Contains(text, "from a foreign session") {
+		t.Fatal("a foreign update reached A's chat")
+	}
+	if after := mustMarshal(c.chatState(b)); string(after) != string(before) {
+		t.Fatalf("B's chat changed:\n%s\n%s", before, after)
+	}
+}
+
+func TestGatewaySandboxGone(t *testing.T) {
+	g := newGateway(t, "a")
+	c := g.client("gone")
+	s := c.ready("")
+	g.d.FailList(true)
+	time.Sleep(1500 * time.Millisecond)
+	if st := c.sessionState(s); st == nil {
+		t.Fatal("session vanished while List failed")
+	}
+	g.d.FailList(false)
+	g.d.SetStatus("a", "stopped")
+	ev := c.next(func(ev ahp.ClientEvent) bool { _, ok := ev.Event.(ahp.SubscriptionEventSessionRemoved); return ok })
+	if got := ev.Event.(ahp.SubscriptionEventSessionRemoved).Params.Session; got != s.uri {
+		t.Fatalf("removed %s", got)
+	}
+}
+
+func TestGatewayElicitation(t *testing.T) {
+	g := newGateway(t, "a")
+	c := g.client("ask")
+	s := c.ready("")
+	turnID := c.prompt(s, "ask")
+	env := c.action(s.chat, ahptypes.ActionTypeChatInputRequested)
+	req := env.Action.Value.(*ahptypes.ChatInputRequestedAction).Request
+	var ids []string
+	for _, q := range req.Questions {
+		b := mustMarshal(q)
+		var probe struct{ Id string }
+		_ = json.Unmarshal(b, &probe)
+		ids = append(ids, probe.Id)
+	}
+	if strings.Join(ids, ",") != "color,count,name,ok,tags" {
+		t.Fatalf("questions %v", ids)
+	}
+	c.action(s.uri, ahptypes.ActionTypeSessionInputNeededSet)
+
+	answer := func(id string, v ahptypes.ChatInputAnswerValue) ahptypes.ChatInputAnswer {
+		return ahptypes.ChatInputAnswer{Value: &ahptypes.ChatInputAnswered{State: ahptypes.ChatInputAnswerStateSubmitted, Value: v}}
+	}
+	answers := map[string]ahptypes.ChatInputAnswer{
+		"name":  answer("name", ahptypes.ChatInputAnswerValue{Value: &ahptypes.ChatInputTextAnswerValue{Kind: ahptypes.ChatInputAnswerValueKindText, Value: "Ann"}}),
+		"color": answer("color", ahptypes.ChatInputAnswerValue{Value: &ahptypes.ChatInputSelectedAnswerValue{Kind: ahptypes.ChatInputAnswerValueKindSelected, Value: "blue"}}),
+		"count": answer("count", ahptypes.ChatInputAnswerValue{Value: &ahptypes.ChatInputNumberAnswerValue{Kind: ahptypes.ChatInputAnswerValueKindNumber, Value: 2.5}}),
+	}
+	c.dispatch(s.chat, &ahptypes.ChatInputCompletedAction{Type: ahptypes.ActionTypeChatInputCompleted, RequestId: req.Id, Response: ahptypes.ChatInputResponseKindAccept, Answers: answers})
+	rejected := c.action(s.chat, ahptypes.ActionTypeChatInputCompleted)
+	if rejected.RejectionReason == nil || !strings.Contains(*rejected.RejectionReason, "whole number") {
+		t.Fatalf("invalid answer: %v", rejected.RejectionReason)
+	}
+	answers["count"] = answer("count", ahptypes.ChatInputAnswerValue{Value: &ahptypes.ChatInputNumberAnswerValue{Kind: ahptypes.ChatInputAnswerValueKindNumber, Value: 3}})
+	c.dispatch(s.chat, &ahptypes.ChatInputCompletedAction{Type: ahptypes.ActionTypeChatInputCompleted, RequestId: req.Id, Response: ahptypes.ChatInputResponseKindAccept, Answers: answers})
+	c.finish(s, turnID)
+	g.waitReport("a", `accept {"color":"blue","count":3,"name":"Ann"}`)
+
+	turnID = c.prompt(s, "ask")
+	env = c.action(s.chat, ahptypes.ActionTypeChatInputRequested)
+	req = env.Action.Value.(*ahptypes.ChatInputRequestedAction).Request
+	c.dispatch(s.chat, &ahptypes.ChatInputCompletedAction{Type: ahptypes.ActionTypeChatInputCompleted, RequestId: req.Id, Response: ahptypes.ChatInputResponseKindDecline})
+	c.finish(s, turnID)
+	g.waitReport("a", "decline")
+
+	turnID = c.prompt(s, "ask")
+	c.action(s.chat, ahptypes.ActionTypeChatInputRequested)
+	c.dispatch(s.chat, &ahptypes.ChatTurnCancelledAction{Type: ahptypes.ActionTypeChatTurnCancelled, TurnId: turnID})
+	g.waitReport("a", "cancel")
+	c.action(s.uri, ahptypes.ActionTypeSessionInputNeededRemoved)
+
+	var env2 ahptypes.ActionEnvelope
+	for range 50 {
+		env2 = c.finish(s, c.prompt(s, "askurl"))
+		if env2.RejectionReason == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if lastTurnText(c.chatState(s)) != "cancel" {
+		t.Fatalf("URL elicitation: %q", lastTurnText(c.chatState(s)))
+	}
+}
+
+func TestGatewayReconnectDuringTurn(t *testing.T) {
+	g := newGateway(t, "a")
+	c := g.client("rc")
+	s := c.ready("")
+	turnID := c.prompt(s, "slow")
+	last := c.action(s.chat, ahptypes.ActionTypeChatDelta).ServerSeq
+	c.Shutdown(context.Background())
+	watcher := g.client("watcher")
+	if _, _, err := watcher.Subscribe(context.Background(), s.chat); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		watcher.action(s.chat, ahptypes.ActionTypeChatDelta)
+	}
+
+	c2 := g.client("rc-other")
+	res, err := c2.Reconnect(context.Background(), "rc", last, []string{s.uri, s.chat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay, ok := res.Value.(*ahptypes.ReconnectReplayResult)
+	if !ok || len(replay.Actions) == 0 {
+		t.Fatalf("got %T with %v", res.Value, res.Value)
+	}
+	prev := last
+	for _, env := range replay.Actions {
+		if env.ServerSeq <= prev {
+			t.Fatalf("replay out of order")
+		}
+		prev = env.ServerSeq
+	}
+	cancel := ahptypes.StateAction{Value: &ahptypes.ChatTurnCancelledAction{Type: ahptypes.ActionTypeChatTurnCancelled, TurnId: turnID}}
+	if err := c2.Notify(context.Background(), "dispatchAction", ahptypes.DispatchActionParams{Channel: s.chat, ClientSeq: 2, Action: cancel}); err != nil {
+		t.Fatal(err)
+	}
+	g.waitReport("a", "cancel received")
+}
