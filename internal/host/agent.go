@@ -113,6 +113,12 @@ func (h *Host) SessionReady(uri string) {
 		s.phase = PhaseReady
 		h.log.Info("Agent ready", "session", uri, "sandbox", s.sandboxName)
 		h.dispatch(uri, ahptypes.StateAction{Value: &ahptypes.SessionReadyAction{Type: ahptypes.ActionTypeSessionReady}})
+		if q := s.turn.queued; q != nil {
+			s.turn.queued = nil
+			if q.turnID == s.turn.active {
+				s.port.Prompt(q.turnID, q.text)
+			}
+		}
 	})
 }
 
@@ -128,6 +134,10 @@ func (h *Host) SessionFailed(uri, errorType, message string) {
 		h.dispatch(uri, ahptypes.StateAction{Value: &ahptypes.SessionCreationFailedAction{
 			Type: ahptypes.ActionTypeSessionCreationFailed, Error: ahptypes.ErrorInfo{ErrorType: errorType, Message: message},
 		}})
+		s.turn.queued = nil
+		if s.turn.active != "" {
+			h.endTurnWithError(s, errorType, message)
+		}
 	})
 }
 

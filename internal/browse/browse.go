@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -24,6 +25,9 @@ const (
 	maxName     = 255
 	codeMissing = 3
 	codeDenied  = 4
+	// perSandbox bounds concurrent listings in one sandbox: clients such as
+	// VS Code probe many paths at once, and a burst of execs fails.
+	perSandbox = 4
 )
 
 // listScript prints "d" or "f", NUL, the name, NUL for each entry of $1.
@@ -45,6 +49,23 @@ else exit 3; fi
 // Browser implements host.Browser over the SDK.
 type Browser struct {
 	Clients map[string]sbx.Client // by backend
+
+	mu    sync.Mutex
+	slots map[catalog.SandboxID]chan struct{}
+}
+
+func (b *Browser) slot(id catalog.SandboxID) chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.slots == nil {
+		b.slots = map[catalog.SandboxID]chan struct{}{}
+	}
+	s := b.slots[id]
+	if s == nil {
+		s = make(chan struct{}, perSandbox)
+		b.slots[id] = s
+	}
+	return s
 }
 
 // cleanPath normalizes an absolute path, such as one with a trailing slash.
@@ -65,6 +86,13 @@ func (b *Browser) exec(ctx context.Context, id catalog.SandboxID, argv []string)
 	}
 	ctx, cancel := context.WithTimeout(ctx, execTimeout)
 	defer cancel()
+	slot := b.slot(id)
+	select {
+	case slot <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-slot }()
 	out, code, incomplete, err := client.Exec(ctx, id.Raw(), argv)
 	switch {
 	case err != nil:

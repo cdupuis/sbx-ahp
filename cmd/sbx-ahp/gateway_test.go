@@ -1009,3 +1009,39 @@ func TestGatewayWorkspaceBrowsing(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+func TestGatewayPromptBeforeReady(t *testing.T) {
+	g := newGateway(t, "a")
+	g.setAgent("a", fakeacp.Config{InitDelay: 300 * time.Millisecond})
+	c := g.client("eager")
+	id := newUUID()
+	s := sess{uri: "ahp-session:/" + id, chat: "ahp-chat:/" + id}
+	if err := c.Request(context.Background(), "createSession", ahptypes.CreateSessionParams{Channel: s.uri}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Subscribe(context.Background(), s.chat); err != nil {
+		t.Fatal(err)
+	}
+	c.dispatch(s.uri, &ahptypes.SessionConfigChangedAction{Type: ahptypes.ActionTypeSessionConfigChanged, Config: map[string]json.RawMessage{}})
+	env := c.finish(s, c.prompt(s, "echo early"))
+	if env.RejectionReason != nil || envType(env) != ahptypes.ActionTypeChatTurnComplete {
+		t.Fatalf("early prompt: %s %v", envType(env), env.RejectionReason)
+	}
+	if got := lastTurnText(c.chatState(s)); got != "early" {
+		t.Fatalf("answer %q", got)
+	}
+
+	g.setAgent("a", fakeacp.Config{InitDelay: 300 * time.Millisecond, FailInitialize: true})
+	id = newUUID()
+	f := sess{uri: "ahp-session:/" + id, chat: "ahp-chat:/" + id}
+	if err := c.Request(context.Background(), "createSession", ahptypes.CreateSessionParams{Channel: f.uri}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Subscribe(context.Background(), f.chat); err != nil {
+		t.Fatal(err)
+	}
+	env = c.finish(f, c.prompt(f, "echo never"))
+	if errorTypeOf(env) != "agentInitializeFailed" {
+		t.Fatalf("queued turn of a failed session: %s %s %v", envType(env), errorTypeOf(env), env.RejectionReason)
+	}
+}

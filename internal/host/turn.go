@@ -19,11 +19,14 @@ type turnState struct {
 	turnBytes  int
 	chatBytes  int
 	chatFull   bool                     // a turn stopped at the chat limit; no further turns
+	queued     *queuedPrompt            // a prompt accepted while the agent was starting
 	pending    map[string]*pendingInput // by toolCallId or elicitation request id
 	answered   map[string]bool          // ids answered in the active turn
 	stopGen    int                      // invalidates kill timers of earlier stops
 	content    turnContent
 }
+
+type queuedPrompt struct{ turnID, text string }
 
 type pendingKind int
 
@@ -59,7 +62,9 @@ func (h *Host) precondition(ch *channel, a ahptypes.StateAction) string {
 		switch {
 		case s.phase == PhaseAgentLost:
 			return "the agent process ended; create a new session"
-		case s.phase != PhaseReady || s.port == nil:
+		case s.phase == PhaseFailed:
+			return "the agent failed to start; create a new session"
+		case s.phase != PhaseReady && s.phase != PhaseCreating || s.port == nil:
 			return "the session is not ready"
 		case s.turn.active != "":
 			return "a turn is in progress"
@@ -69,7 +74,7 @@ func (h *Host) precondition(ch *channel, a ahptypes.StateAction) string {
 			return "attachments are not supported by sbx-ahp"
 		case s.turn.chatFull || s.turn.chatBytes >= chatContentLimit:
 			return "this chat has reached sbx-ahp's 3 MiB limit; start a new session"
-		case !s.port.CanAccept():
+		case s.phase == PhaseReady && !s.port.CanAccept():
 			return "the session is not ready"
 		}
 	case *ahptypes.ChatTurnCancelledAction:
@@ -121,6 +126,10 @@ func (h *Host) effect(ch *channel, a ahptypes.StateAction) {
 		s.turn.pending = map[string]*pendingInput{}
 		s.turn.answered = map[string]bool{}
 		s.turn.content = turnContent{tools: map[string]*toolTrack{}}
+		if s.phase == PhaseCreating {
+			s.turn.queued = &queuedPrompt{turnID: a.TurnId, text: a.Message.Text}
+			return
+		}
 		s.port.Prompt(a.TurnId, a.Message.Text)
 	case *ahptypes.ChatTurnCancelledAction:
 		h.stopTurn(s)
