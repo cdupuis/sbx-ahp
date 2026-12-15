@@ -97,6 +97,7 @@ const (
 	kindSession
 	kindChat
 	kindTerminal
+	kindWatch
 )
 
 // kindOfAction returns the channel kind an action type applies to, or false

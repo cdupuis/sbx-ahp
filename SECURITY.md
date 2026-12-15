@@ -47,7 +47,9 @@ sbx-ahp is a new path out of the sandbox, so:
 4. Folder listing (`resourceList`, `resourceResolve`) is read-only, reaches
    only `file:///sandboxes/`, passes the path to a fixed script as an
    argument, and keeps at most 2,000 valid entry names from at most 1 MiB of
-   output. Every other `resource*` method is refused.
+   output. `createResourceWatch` under `file:///sandboxes/` returns a watch
+   that never reports a change (at most 64 per connection). Every other
+   `resource*` method is refused.
 5. Every byte from a sandbox is bounded: ACP lines (10 MiB), stored chat
    content (1 MiB per turn, 3 MiB per chat), tool results and unconfirmed tool
    input (16 KiB), pending permission requests and questions (8 per session),

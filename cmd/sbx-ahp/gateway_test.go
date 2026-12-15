@@ -971,6 +971,21 @@ func TestGatewayWorkspaceBrowsing(t *testing.T) {
 	if _, err := cl.ResourceRead(ctx, ahptypes.ResourceReadParams{Uri: "file:///sandboxes/a/work/a/README.md"}); err == nil || !strings.Contains(err.Error(), "-32009") {
 		t.Fatalf("resourceRead: %v", err)
 	}
+	recursive := true
+	watch, err := cl.CreateResourceWatch(ctx, ahptypes.CreateResourceWatchParams{Uri: "file:///sandboxes/a/work/a/src", Recursive: &recursive})
+	if err != nil || !strings.HasPrefix(watch.Channel, "ahp-resource-watch:/") {
+		t.Fatalf("createResourceWatch %+v %v", watch, err)
+	}
+	snap, _, err := cl.Subscribe(ctx, watch.Channel)
+	if err != nil || snap.Snapshot.State.ResourceWatch == nil || snap.Snapshot.State.ResourceWatch.Root != "file:///sandboxes/a/work/a/src" {
+		t.Fatalf("watch snapshot %+v %v", snap, err)
+	}
+	if _, err := cl.CreateResourceWatch(ctx, ahptypes.CreateResourceWatchParams{Uri: "file:///Users/someone"}); err == nil {
+		t.Fatal("watched a host path")
+	}
+	if err := cl.Unsubscribe(ctx, watch.Channel); err != nil {
+		t.Fatal(err)
+	}
 
 	c := g.client("browse-session")
 	id := newUUID()

@@ -3,6 +3,7 @@ package host
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/microsoft/agent-host-protocol/clients/go/ahptypes"
@@ -133,4 +134,46 @@ func (h *Host) resourceResolve(r *request, p ahptypes.ResourceResolveParams) *rp
 		}
 		return ahptypes.ResourceResolveResult{Uri: p.Uri, Type: ahptypes.ResourceType(kind)}, nil
 	})
+}
+
+const (
+	watchScheme       = "ahp-resource-watch:/"
+	maxWatchesPerConn = 64
+)
+
+// createResourceWatch answers with a watch channel that reports no changes:
+// sbx-ahp does not track files in sandboxes. Clients such as VS Code watch
+// the workspace they pick before they let the user send a prompt.
+func (h *Host) createResourceWatch(c *Conn, r *request, p ahptypes.CreateResourceWatchParams) *rpcErr {
+	if h.opts.Browser == nil {
+		return &rpcErr{code: ahptypes.ErrorCodePermissionDenied, message: "file access is not available through sbx-ahp"}
+	}
+	if !isSandboxesRoot(p.Uri) {
+		if !strings.HasPrefix(p.Uri, sandboxPrefix) {
+			return &rpcErr{code: ahptypes.ErrorCodeNotFound, message: "sbx-ahp serves only file:///sandboxes/"}
+		}
+		if _, _, err := h.parseSandboxURI(p.Uri); err != nil {
+			return &rpcErr{code: ahptypes.ErrorCodeNotFound, message: err.Error()}
+		}
+	}
+	if c.watches >= maxWatchesPerConn {
+		return &rpcErr{code: ahptypes.ErrorCodePermissionDenied, message: "too many resource watches on this connection"}
+	}
+	h.watchSeq++
+	uri := watchScheme + strconv.Itoa(h.watchSeq)
+	state := &ahptypes.ResourceWatchState{Root: p.Uri, Recursive: p.Recursive != nil && *p.Recursive, Excludes: p.Excludes, Includes: p.Includes}
+	h.channels[uri] = &channel{uri: uri, kind: kindWatch, watch: state, watcher: c, subs: map[*Conn]struct{}{}}
+	c.watches++
+	r.ok(ahptypes.CreateResourceWatchResult{Channel: uri})
+	return nil
+}
+
+// releaseWatch drops a watch channel once its creator unsubscribes or leaves.
+func (h *Host) releaseWatch(c *Conn, uri string) {
+	ch := h.channels[uri]
+	if ch == nil || ch.kind != kindWatch || ch.watcher != c {
+		return
+	}
+	h.removeChannel(uri)
+	c.watches--
 }

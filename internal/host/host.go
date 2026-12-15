@@ -71,6 +71,7 @@ type Host struct {
 	pendingTerminals   map[string]bool // terminal URIs whose shell is starting
 	pendingTerminalsOn map[catalog.SandboxID]int
 	lastActivity       map[catalog.SandboxID]time.Time
+	watchSeq           int
 }
 
 type channel struct {
@@ -79,6 +80,8 @@ type channel struct {
 	session  *ahptypes.SessionState
 	chat     *ahptypes.ChatState
 	terminal *ahptypes.TerminalState
+	watch    *ahptypes.ResourceWatchState
+	watcher  *Conn    // the connection that created a watch channel
 	owner    *session // session and chat channels
 	subs     map[*Conn]struct{}
 }
@@ -209,6 +212,8 @@ func (h *Host) reduce(ch *channel, a ahptypes.StateAction) ahp.ReduceOutcome {
 		return ahp.ApplyActionToChat(ch.chat, a)
 	case kindTerminal:
 		return ahp.ApplyActionToTerminal(ch.terminal, a)
+	case kindWatch:
+		return ahp.ApplyActionToResourceWatch(ch.watch, a)
 	}
 	return ahp.ReduceOutcomeOutOfScope
 }
@@ -344,6 +349,8 @@ func (h *Host) snapshotState(ch *channel) json.RawMessage {
 		return mustJSON(ch.chat)
 	case kindTerminal:
 		return mustJSON(ch.terminal)
+	case kindWatch:
+		return mustJSON(ch.watch)
 	}
 	return json.RawMessage("{}")
 }

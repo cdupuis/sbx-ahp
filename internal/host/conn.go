@@ -18,6 +18,7 @@ type Conn struct {
 	version  string
 	subs     map[string]bool
 	closed   bool
+	watches  int
 }
 
 // Open registers a connection.
@@ -45,6 +46,11 @@ func (c *Conn) Close() {
 		c.closed = true
 		h := c.h
 		delete(h.conns, c)
+		for uri, ch := range h.channels {
+			if ch.kind == kindWatch && ch.watcher == c {
+				h.releaseWatch(c, uri)
+			}
+		}
 		for uri := range c.subs {
 			if ch := h.channels[uri]; ch != nil {
 				delete(ch.subs, c)
@@ -97,7 +103,7 @@ var unsupportedMethods = map[string]bool{
 var fileMethods = map[string]bool{
 	"resourceRead": true, "resourceWrite": true, "resourceCopy": true,
 	"resourceDelete": true, "resourceMove": true, "resourceMkdir": true,
-	"resourceRequest": true, "createResourceWatch": true,
+	"resourceRequest": true,
 }
 
 func (c *Conn) handle(in Inbound) {
@@ -193,6 +199,14 @@ func (c *Conn) handle(in Inbound) {
 		if err != nil {
 			r.fail(err)
 		}
+	case in.Method == "createResourceWatch":
+		p, err := decodeParams[ahptypes.CreateResourceWatchParams](in.Params)
+		if err == nil {
+			err = h.createResourceWatch(c, r, p)
+		}
+		if err != nil {
+			r.fail(err)
+		}
 	case in.Method == "dispatchAction" || in.Method == "unsubscribe":
 		r.fail(&rpcErr{code: ahptypes.ErrorCodeInvalidRequest, message: in.Method + " is a notification"})
 	case fileMethods[in.Method]:
@@ -213,6 +227,7 @@ func (c *Conn) notification(in Inbound) {
 			delete(ch.subs, c)
 		}
 		delete(c.subs, in.Channel)
+		c.h.releaseWatch(c, in.Channel)
 	default:
 		c.h.log.Debug("Ignored a client notification", "method", in.Method)
 	}
