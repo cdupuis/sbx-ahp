@@ -1,12 +1,17 @@
 // Command sbx-ahp serves the Agent Host Protocol for the ACP agents in local
-// Docker Sandboxes.
+// and cloud Docker Sandboxes.
 package main
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
 	"runtime/debug"
+
+	"github.com/cdupuis/sbx-ahp/internal/config"
+	"github.com/cdupuis/sbx-ahp/internal/token"
 )
 
 // version is set with -ldflags "-X main.version=...".
@@ -22,6 +27,11 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
+func processEnv() config.Env {
+	dir, _ := os.UserConfigDir()
+	return config.Env{Getenv: os.Getenv, ConfigDir: dir}
+}
+
 func run(args []string, stdout, stderr io.Writer) int {
 	cmd := "serve"
 	if len(args) > 0 && args[0] != "" && args[0][0] != '-' {
@@ -35,10 +45,43 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		printVersion(stdout)
 		return exitOK
+	case "token":
+		return runToken(args, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "sbx-ahp: unknown command %q\n", cmd)
 		return exitUsage
 	}
+}
+
+func usageError(stderr io.Writer, err error) int {
+	if errors.Is(err, flag.ErrHelp) {
+		return exitOK
+	}
+	fmt.Fprintf(stderr, "sbx-ahp: %v\n", err)
+	return exitUsage
+}
+
+func runToken(args []string, stdout, stderr io.Writer) int {
+	c, err := config.ParseToken(args, processEnv(), stderr)
+	if err != nil {
+		return usageError(stderr, err)
+	}
+	var tok string
+	if c.Rotate {
+		if _, err := token.LoadOrCreate(c.TokenFile); err != nil {
+			fmt.Fprintf(stderr, "sbx-ahp: token file: %v\n", err)
+			return exitUsage
+		}
+		tok, err = token.Rotate(c.TokenFile)
+	} else {
+		tok, err = token.LoadOrCreate(c.TokenFile)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "sbx-ahp: token file: %v\n", err)
+		return exitUsage
+	}
+	fmt.Fprintln(stdout, tok)
+	return exitOK
 }
 
 func printVersion(w io.Writer) {
@@ -67,17 +110,14 @@ var reportedDeps = []string{
 func readBuild() buildInfo {
 	b := buildInfo{version: version}
 	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		if b.version == "" {
-			b.version = "devel"
-		}
-		return b
-	}
-	if b.version == "" && info.Main.Version != "" && info.Main.Version != "(devel)" {
+	if ok && b.version == "" && info.Main.Version != "" && info.Main.Version != "(devel)" {
 		b.version = info.Main.Version
 	}
 	if b.version == "" {
 		b.version = "devel"
+	}
+	if !ok {
+		return b
 	}
 	for _, s := range info.Settings {
 		if s.Key == "vcs.revision" {
