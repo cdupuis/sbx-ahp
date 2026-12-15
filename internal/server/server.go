@@ -40,8 +40,10 @@ type Options struct {
 	Host         *host.Host
 	Tokens       *TokenStore
 	AllowOrigins []string // normalized
-	MaxClients   int
-	Logger       *slog.Logger
+	// AllowQueryToken also accepts the token as the tkn query parameter.
+	AllowQueryToken bool
+	MaxClients      int
+	Logger          *slog.Logger
 }
 
 // Server is the HTTP handler of the AHP endpoint.
@@ -82,6 +84,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	presented, hasBearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !hasBearer && s.opts.AllowQueryToken {
+		if q := r.URL.Query().Get("tkn"); q != "" {
+			presented, hasBearer = q, true
+		}
+	}
 	ok, available := s.opts.Tokens.check(presented)
 	if !available {
 		w.WriteHeader(http.StatusServiceUnavailable)

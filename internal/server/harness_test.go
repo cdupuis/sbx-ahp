@@ -36,6 +36,7 @@ type harnessOptions struct {
 	hostOpts     host.Options
 	allowOrigins []string
 	maxClients   int
+	queryToken   bool
 }
 
 func newHarness(t *testing.T, o harnessOptions) *harness {
@@ -51,7 +52,7 @@ func newHarness(t *testing.T, o harnessOptions) *harness {
 		o.maxClients = 8
 	}
 	tokens := NewTokenStore(tok)
-	s := New(Options{Host: h, Tokens: tokens, AllowOrigins: o.allowOrigins, MaxClients: o.maxClients})
+	s := New(Options{Host: h, Tokens: tokens, AllowOrigins: o.allowOrigins, AllowQueryToken: o.queryToken, MaxClients: o.maxClients})
 	srv := httptest.NewServer(s)
 	t.Cleanup(func() {
 		h.CloseAll(websocket.StatusGoingAway, "test over")

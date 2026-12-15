@@ -40,6 +40,7 @@ type Env struct {
 type Config struct {
 	Listen                 string
 	AllowRemote            bool
+	AllowQueryToken        bool
 	Sandboxes              []string
 	AllowOrigins           []string // normalized, see NormalizeOrigin
 	TokenFile              string
@@ -95,6 +96,7 @@ const (
 	fLogFormat
 	fBackends // --local, --cloud and the cloud credentials
 	fCloudTiming
+	fQueryToken
 	fRotate
 	fJSON
 )
@@ -102,7 +104,7 @@ const (
 const (
 	serveFields = fListen | fAllowRemote | fSandbox | fAllowOrigin | fTokenFile | fSocket |
 		fPollInterval | fMaxClients | fMaxSessions | fMaxTerminals | fLogLevel | fLogFormat |
-		fBackends | fCloudTiming
+		fBackends | fCloudTiming | fQueryToken
 	tokenFields = fTokenFile | fRotate
 	listFields  = fSandbox | fSocket | fBackends | fJSON
 )
@@ -276,6 +278,7 @@ func parse(name string, fields fieldSet, args []string, env Env, usage io.Writer
 
 	p.str(fListen, "listen", "SBX_AHP_LISTEN", "listen address `HOST:PORT` (default "+DefaultListen+")")
 	p.boolean(fAllowRemote, "allow-remote", "SBX_AHP_ALLOW_REMOTE", "permit a non-loopback listen address", false)
+	p.boolean(fQueryToken, "allow-query-token", "SBX_AHP_ALLOW_QUERY_TOKEN", "also accept the token as the tkn query parameter, for clients such as VS Code that cannot set headers", false)
 	p.list(fSandbox, "sandbox", "SBX_AHP_SANDBOXES", "expose only this sandbox `NAME_OR_ID`, optionally prefixed with local: or cloud: (repeatable)")
 	p.list(fAllowOrigin, "allow-origin", "SBX_AHP_ALLOW_ORIGINS", "allow WebSocket upgrades from this `ORIGIN` (repeatable)")
 	p.str(fTokenFile, "token-file", "SBX_AHP_TOKEN_FILE", "token file `PATH`")
@@ -337,6 +340,9 @@ func parse(name string, fields fieldSet, args []string, env Env, usage io.Writer
 		c.Listen = v
 	}
 	if c.AllowRemote, err = p.boolValue("allow-remote", false); err != nil {
+		return Config{}, err
+	}
+	if c.AllowQueryToken, err = p.boolValue("allow-query-token", false); err != nil {
 		return Config{}, err
 	}
 	c.Sandboxes = p.listValue("sandbox")

@@ -51,9 +51,13 @@ sbx-ahp token         # print the token, in another terminal
 ```
 
 Connect an AHP client to `ws://127.0.0.1:8765/ahp` with the header
-`Authorization: Bearer <token>`. sbx-ahp accepts the token only in that header.
-Clients that send an `Origin` header, such as AgentHostClient on iOS, need it
-allowed with `--allow-origin`.
+`Authorization: Bearer <token>`. Clients that cannot set headers, such as VS
+Code, send the token as `?tkn=<token>`, which sbx-ahp accepts only with
+`--allow-query-token`. Clients that send an `Origin` header, such as VS Code and
+AgentHostClient on iOS, need it allowed with `--allow-origin`.
+
+A session's working directory names a sandbox path. A client that sends a
+folder on its own machine instead gets the sandbox's default directory.
 
 Each exposed sandbox is one AHP agent. Its provider id is the sandbox id with
 its backend, such as `local:<id>` or `cloud:<id>`. Name a sandbox in a
@@ -74,6 +78,7 @@ Every `serve` flag has an environment variable; the flag wins.
 |---|---|---|
 | `--listen HOST:PORT` | `SBX_AHP_LISTEN` | `127.0.0.1:8765` |
 | `--allow-remote` | `SBX_AHP_ALLOW_REMOTE` | off |
+| `--allow-query-token` | `SBX_AHP_ALLOW_QUERY_TOKEN` | off |
 | `--sandbox NAME_OR_ID` (repeatable) | `SBX_AHP_SANDBOXES` | all running sandboxes |
 | `--allow-origin ORIGIN` (repeatable) | `SBX_AHP_ALLOW_ORIGINS` | none |
 | `--token-file PATH` | `SBX_AHP_TOKEN_FILE` | `<config dir>/sbx-ahp/token` |
@@ -102,6 +107,35 @@ feature, 4 another `serve` is running, 5 the address cannot be bound.
 
 `--log-level debug` logs the last 16 KiB of an agent's standard error when it
 exits. Agents may echo prompts there, so debug logs can contain prompt text.
+
+## VS Code
+
+VS Code's agent UI (VS Code Insiders 1.141 or later) connects as a remote agent
+host. Start sbx-ahp with query tokens and VS Code's origin allowed, and print
+the token:
+
+```sh
+sbx-ahp serve --allow-query-token --allow-origin vscode-file://vscode-app
+sbx-ahp token
+```
+
+Add the host to your user `settings.json`:
+
+```json
+"chat.remoteAgentHosts": [
+  { "name": "sbx", "address": "127.0.0.1:8765/ahp", "connectionToken": "<token>" }
+]
+```
+
+Open the Agents window (`code-insiders --agents`, or **Chat: Open Agents
+Window**), select **New**, choose the `sbx` host, and pick a sandbox's agent in
+the agent picker. Editor windows read `chat.workspaceRemoteAgentHosts` instead
+(Insiders 1.145 or later); add the same entry there to use sbx-ahp from an
+editor window. After `sbx-ahp token --rotate`, update `connectionToken` and
+reload the window.
+
+A token in a URL can end up in proxy logs, so keep `--allow-query-token` to
+loopback or a tunnel you control.
 
 ## Cloud sandboxes
 

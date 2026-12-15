@@ -16,7 +16,10 @@ cloud personal access token controls your whole Docker Sandboxes cloud account.
 **Anyone who can reach the listening socket.** On loopback, that is local
 processes; with `--allow-remote` or a tunnel, anyone who can route to it. The
 token is the only gate: 256 random bits, compared in constant time, accepted
-only in the `Authorization` header. The realistic risk is leakage, so the token
+in the `Authorization` header and, only with `--allow-query-token`, as the
+`tkn` query parameter for clients such as VS Code that cannot set headers. A
+token in a URL can leak through proxy logs and history; the `Origin` allowlist
+still applies, so a web page cannot connect unless its origin is allowed. The realistic risk is leakage, so the token
 lives in a `0600` file in a `0700` directory, is never logged, carries the
 recognizable prefix `sbxahp_`, and rotation closes live connections. A
 non-loopback bind takes `--allow-remote`. Every client action is validated
@@ -76,7 +79,8 @@ agents may echo prompts there.
 
 1. No path accepts a connection without a valid token.
 2. Token comparison is constant time, and the token never reaches logs,
-   errors or AHP messages.
+   errors or AHP messages. The query token is accepted only with
+   `--allow-query-token`, only as `tkn`, and query strings are never logged.
 3. Token and PAT file permissions are enforced on creation and on load.
 4. A non-loopback bind is impossible without `--allow-remote`.
 5. The Origin allowlist is exact and starts empty.

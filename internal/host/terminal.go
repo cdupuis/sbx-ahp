@@ -84,7 +84,7 @@ func (h *Host) createTerminal(r *request, p ahptypes.CreateTerminalParams) *rpcE
 			return invalidParams("the session's sandbox is not exposed")
 		}
 		sb = named
-		if p.Cwd != nil {
+		if p.Cwd != nil && strings.HasPrefix(*p.Cwd, sandboxPrefix) {
 			cwdSandbox, path, err := h.parseSandboxURI(*p.Cwd)
 			if err != nil {
 				return err.(*rpcErr)
@@ -152,7 +152,7 @@ func (h *Host) createTerminal(r *request, p ahptypes.CreateTerminalParams) *rpcE
 				Lifecycle: ahptypes.TerminalLifecycleState{Value: &ahptypes.TerminalRunningLifecycleState{Status: ahptypes.TerminalLifecycleStatusRunning}},
 				Claim:     p.Claim, IsPty: &isPty,
 			}
-			if p.Cwd != nil {
+			if p.Cwd != nil && strings.HasPrefix(*p.Cwd, sandboxPrefix) {
 				cwd := *p.Cwd
 				state.Cwd = &cwd
 			}

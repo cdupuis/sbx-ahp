@@ -80,7 +80,7 @@ func serve(ctx context.Context, args []string, env config.Env, factory clientFac
 		return code
 	}
 	log.Info("Starting sbx-ahp", "listen", c.Listen, "socket", socketDisplay(c.Socket, env), "token_file", c.TokenFile,
-		"sandboxes", c.Sandboxes, "local", c.Local, "cloud", c.Cloud)
+		"sandboxes", c.Sandboxes, "local", c.Local, "cloud", c.Cloud, "allow_query_token", c.AllowQueryToken)
 	if c.AllowRemote {
 		log.Warn("listening on " + c.Listen + " without TLS; anyone who can reach it and holds the token controls the exposed sandboxes")
 	}
@@ -125,7 +125,7 @@ func serve(ctx context.Context, args []string, env config.Env, factory clientFac
 	}
 
 	tokens := server.NewTokenStore(tok)
-	srv := server.New(server.Options{Host: h, Tokens: tokens, AllowOrigins: c.AllowOrigins, MaxClients: c.MaxClients, Logger: log})
+	srv := server.New(server.Options{Host: h, Tokens: tokens, AllowOrigins: c.AllowOrigins, AllowQueryToken: c.AllowQueryToken, MaxClients: c.MaxClients, Logger: log})
 	listener, err := net.Listen("tcp", c.Listen)
 	if err != nil {
 		fmt.Fprintf(stderr, "sbx-ahp: cannot listen on %s: %v\n", c.Listen, err)

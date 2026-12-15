@@ -305,7 +305,7 @@ func (h *Host) createSession(r *request, p ahptypes.CreateSessionParams) *rpcErr
 	launch := sb.Agent.(catalog.Ready).Launch
 	cwd := launch.DefaultCwd
 	wd := sandboxURI(sb.ID, launch.DefaultCwd)
-	if len(p.WorkingDirectories) > 0 {
+	if len(p.WorkingDirectories) > 0 && strings.HasPrefix(p.WorkingDirectories[0], sandboxPrefix) {
 		named, path, err := h.parseSandboxURI(p.WorkingDirectories[0])
 		if err != nil {
 			return err.(*rpcErr)

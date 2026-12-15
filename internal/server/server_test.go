@@ -649,3 +649,42 @@ func TestInUseFollowsSessions(t *testing.T) {
 		t.Fatalf("in use after disposeSession: %v", got)
 	}
 }
+
+func TestQueryToken(t *testing.T) {
+	hs := newHarness(t, harnessOptions{queryToken: true, allowOrigins: []string{"vscode-file://vscode-app"}})
+	other, _ := token.Generate()
+	vscode := http.Header{"Origin": {"vscode-file://vscode-app"}}
+	if got := dialStatus(t, hs.url+"?tkn="+hs.tok, vscode); got != http.StatusSwitchingProtocols {
+		t.Fatalf("query token from VS Code's origin: %d", got)
+	}
+	if got := dialStatus(t, hs.url+"?tkn="+other, vscode); got != http.StatusUnauthorized {
+		t.Fatalf("wrong query token: %d", got)
+	}
+	if got := dialStatus(t, hs.url+"?token="+hs.tok, vscode); got != http.StatusUnauthorized {
+		t.Fatalf("token under another parameter name: %d", got)
+	}
+	if got := dialStatus(t, hs.url+"?tkn="+hs.tok, http.Header{"Origin": {"https://evil.example"}}); got != http.StatusForbidden {
+		t.Fatalf("query token from a disallowed origin: %d", got)
+	}
+	if got := dialStatus(t, hs.url, hs.header()); got != http.StatusSwitchingProtocols {
+		t.Fatalf("header token with query tokens on: %d", got)
+	}
+}
+
+func TestLocalWorkingDirectoryIsIgnored(t *testing.T) {
+	hs := newHarness(t, harnessOptions{})
+	hs.host.SetSandboxes([]catalog.Sandbox{readySandbox("local:a1", "one")})
+	c, _ := hs.connect("vscode")
+	if err := c.Request(context.Background(), "createSession", ahptypes.CreateSessionParams{
+		Channel: sessionURI, WorkingDirectories: []string{"file:///Users/someone/project"},
+	}, nil); err != nil {
+		t.Fatalf("createSession with a local folder: %v", err)
+	}
+	res, _, err := c.Subscribe(context.Background(), sessionURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Snapshot.State.Session.WorkingDirectories; len(got) != 1 || got[0] != "file:///sandboxes/local:a1/work" {
+		t.Fatalf("workingDirectories %v", got)
+	}
+}

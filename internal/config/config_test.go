@@ -123,6 +123,20 @@ func TestParseServeRejects(t *testing.T) {
 	}
 }
 
+func TestParseAllowQueryToken(t *testing.T) {
+	c, err := ParseServe([]string{"--allow-query-token"}, envOf(nil), io.Discard)
+	if err != nil || !c.AllowQueryToken {
+		t.Fatalf("flag: %v %v", c.AllowQueryToken, err)
+	}
+	c, err = ParseServe(nil, envOf(map[string]string{"SBX_AHP_ALLOW_QUERY_TOKEN": "true"}), io.Discard)
+	if err != nil || !c.AllowQueryToken {
+		t.Fatalf("variable: %v %v", c.AllowQueryToken, err)
+	}
+	if _, err := ParseToken([]string{"--allow-query-token"}, envOf(nil), io.Discard); err == nil {
+		t.Fatal("token accepted --allow-query-token")
+	}
+}
+
 func TestParseServeCloud(t *testing.T) {
 	c, err := ParseServe([]string{"--local=false", "--cloud", "--cloud-username", "cd", "--cloud-pat-file", "/p",
 		"--cloud-keepalive", "20m", "--cloud-idle-limit", "1h", "--cloud-poll-interval", "5s"}, envOf(nil), io.Discard)
