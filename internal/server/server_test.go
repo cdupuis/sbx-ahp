@@ -402,6 +402,9 @@ func TestStateOnlyActionsAndSummary(t *testing.T) {
 	if root == nil || root.Terminals == nil || len(root.Agents) != 1 || root.Agents[0].DisplayName != "claude · one" {
 		t.Fatalf("root snapshot %+v", root)
 	}
+	if m := root.Agents[0].Models; len(m) != 1 || m[0].Id != "default" || m[0].Provider != "local:a1" {
+		t.Fatalf("models %+v", m)
+	}
 	createSession(t, c, sessionURI)
 	c.next(t, func(ev ahp.ClientEvent) bool { _, ok := ev.Event.(ahp.SubscriptionEventSessionAdded); return ok })
 	if _, _, err := c.Subscribe(context.Background(), sessionURI); err != nil {

@@ -201,7 +201,10 @@ func agentInfo(sb *catalog.Sandbox) ahptypes.AgentInfo {
 		Provider:    string(sb.ID),
 		DisplayName: name,
 		Description: "Sandbox " + sb.Name + ", kit " + launch.Kit,
-		Models:      []ahptypes.SessionModelInfo{},
+		// Clients such as VS Code send no prompt without a model to select.
+		// The one model stands for the agent's own configured model; sbx-ahp
+		// ignores the selection.
+		Models: []ahptypes.SessionModelInfo{{Id: "default", Provider: string(sb.ID), Name: "Agent default"}},
 	}
 }
 
