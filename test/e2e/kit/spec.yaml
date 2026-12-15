@@ -1,0 +1,14 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+displayName: sbx-ahp fake ACP agent
+description: Test-only mixin that declares a scripted ACP agent for the sbx-ahp end-to-end test.
+kind: mixin
+version: "0.1.0"
+provides: ["fake-acp"]
+capabilities:
+  - type: com.docker.sandbox/acp@1
+    config:
+      agent: fake-acp
+      command: [/tmp/sbx-ahp-e2e/fake-acp-agent]
+      env:
+        SBX_AHP_E2E: "1"

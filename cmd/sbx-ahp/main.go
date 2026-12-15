@@ -47,6 +47,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitOK
 	case "token":
 		return runToken(args, stdout, stderr)
+	case "serve":
+		return runServe(args, stderr)
+	case "list":
+		return runList(args, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "sbx-ahp: unknown command %q\n", cmd)
 		return exitUsage

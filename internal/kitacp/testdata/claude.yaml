@@ -1,0 +1,6 @@
+schemaVersion: "3"
+displayName: Claude
+description: Provides the claude agent.
+kind: mixin
+version: "1.0.0"
+provides: ["claude"]

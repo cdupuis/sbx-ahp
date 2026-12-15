@@ -1,0 +1,142 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/netip"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/cdupuis/sbx-ahp/internal/catalog"
+	"github.com/cdupuis/sbx-ahp/internal/config"
+	"github.com/cdupuis/sbx-ahp/internal/host"
+	"github.com/cdupuis/sbx-ahp/internal/instance"
+	"github.com/cdupuis/sbx-ahp/internal/server"
+	"github.com/cdupuis/sbx-ahp/internal/token"
+)
+
+const (
+	tokenCheckInterval = 2 * time.Second
+	initialDiscovery   = 30 * time.Second
+	shutdownLimit      = 15 * time.Second
+)
+
+func resolveHost(host string) ([]netip.Addr, error) {
+	return net.DefaultResolver.LookupNetIP(context.Background(), "ip", host)
+}
+
+func runServe(args []string, stderr io.Writer) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return serve(ctx, args, processEnv(), defaultFactory, stderr)
+}
+
+// serve runs the gateway until ctx ends.
+func serve(ctx context.Context, args []string, env config.Env, factory clientFactory, stderr io.Writer) int {
+	c, err := config.ParseServe(args, env, stderr)
+	if err != nil {
+		return usageError(stderr, err)
+	}
+	if err := config.CheckListen(c.Listen, c.AllowRemote, resolveHost); err != nil {
+		fmt.Fprintf(stderr, "sbx-ahp: %v\n", err)
+		return exitUsage
+	}
+	log := newLogger(c, stderr)
+	slog.SetDefault(log)
+
+	lock, err := instance.Acquire(config.LockFile(env.ConfigDir))
+	if err != nil {
+		fmt.Fprintf(stderr, "sbx-ahp: %v\n", err)
+		if errors.Is(err, instance.ErrHeld) {
+			return exitLocked
+		}
+		return exitInternal
+	}
+	defer lock.Release()
+
+	tok, err := token.LoadOrCreate(c.TokenFile)
+	if err != nil {
+		fmt.Fprintf(stderr, "sbx-ahp: token file: %v\n", err)
+		return exitUsage
+	}
+	clients, code := factory.backends(c, env, stderr)
+	if code != exitOK {
+		return code
+	}
+	if code := checkFeatures(ctx, clients, c, env, stderr); code != exitOK {
+		return code
+	}
+	log.Info("Starting sbx-ahp", "listen", c.Listen, "socket", socketDisplay(c.Socket, env), "token_file", c.TokenFile,
+		"sandboxes", c.Sandboxes, "local", c.Local, "cloud", c.Cloud)
+	if c.AllowRemote {
+		log.Warn("listening on " + c.Listen + " without TLS; anyone who can reach it and holds the token controls the exposed sandboxes")
+	}
+	killOrphans(ctx, clients, log)
+
+	hostCtx, stopHost := context.WithCancel(context.Background())
+	defer stopHost()
+	h := host.New(host.Options{
+		Logger:                 log,
+		Version:                readBuild().version,
+		MaxSessionsPerSandbox:  c.MaxSessionsPerSandbox,
+		MaxTerminalsPerSandbox: c.MaxTerminalsPerSandbox,
+	})
+	go h.Run(hostCtx)
+
+	cat := catalog.New(catalog.Options{
+		Backends: catalogBackends(clients, c),
+		Filter:   c.Sandboxes,
+		Publish:  h.SetSandboxes,
+		Logger:   log,
+	})
+	cat.PollOnce(ctx, initialDiscovery)
+	catCtx, stopCatalog := context.WithCancel(context.Background())
+	defer stopCatalog()
+	go cat.Run(catCtx)
+
+	tokens := server.NewTokenStore(tok)
+	srv := server.New(server.Options{Host: h, Tokens: tokens, AllowOrigins: c.AllowOrigins, MaxClients: c.MaxClients, Logger: log})
+	listener, err := net.Listen("tcp", c.Listen)
+	if err != nil {
+		fmt.Fprintf(stderr, "sbx-ahp: cannot listen on %s: %v\n", c.Listen, err)
+		return exitListen
+	}
+	go server.WatchToken(catCtx, c.TokenFile, tokenCheckInterval, tokens, log, func(reason string) {
+		h.CloseAll(websocket.StatusPolicyViolation, reason)
+	})
+	httpServer := srv.HTTPServer()
+	served := make(chan error, 1)
+	go func() { served <- httpServer.Serve(listener) }()
+	fmt.Fprintf(stderr, "sbx-ahp listening on ws://%s/ahp; token in %s (print it with `sbx-ahp token`)\n", listener.Addr(), c.TokenFile)
+
+	select {
+	case <-ctx.Done():
+	case err := <-served:
+		log.Error("HTTP server stopped", "error", err)
+		return exitInternal
+	}
+	log.Info("Shutting down")
+	finished := make(chan struct{})
+	go func() {
+		_ = httpServer.Close()
+		h.CloseAll(websocket.StatusGoingAway, "sbx-ahp is shutting down")
+		stopCatalog()
+		srv.Wait()
+		close(finished)
+	}()
+	select {
+	case <-finished:
+		return exitOK
+	case <-time.After(shutdownLimit):
+		log.Error("Shutdown took too long; exiting")
+		return exitInternal
+	}
+}

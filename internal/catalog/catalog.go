@@ -1,0 +1,386 @@
+// Package catalog keeps the list of sandboxes and the ACP agent each one
+// declares. It polls every backend, discovers agents, and publishes the
+// exposed sandboxes.
+package catalog
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"log/slog"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/cdupuis/sbx-ahp/internal/kitacp"
+	"github.com/cdupuis/sbx-ahp/internal/sbx"
+)
+
+const (
+	discoveryTimeout = 20 * time.Second
+	callTimeout      = 30 * time.Second
+	listWarnEvery    = time.Minute
+)
+
+// Backend is one source of sandboxes and how often to poll it.
+type Backend struct {
+	Client       sbx.Client
+	PollInterval time.Duration
+}
+
+// Options configure a Catalog.
+type Options struct {
+	Backends []Backend
+	// Filter lists names or ids, optionally prefixed with "local:" or
+	// "cloud:". Empty exposes every running sandbox.
+	Filter []string
+	// Publish receives the exposed sandboxes after every change.
+	Publish    func([]Sandbox)
+	Logger     *slog.Logger
+	RetryAfter time.Duration // 0 is 30 seconds
+}
+
+// Entry is a sandbox with its exposure, for `sbx-ahp list`.
+type Entry struct {
+	Sandbox
+	Exposed bool
+	Reason  string // why it is not exposed
+}
+
+type state struct {
+	sb          Sandbox
+	discovering bool      // a discovery is running
+	retryAt     time.Time // a failed discovery retries after this
+	gen         int       // invalidates discoveries started for older digests
+}
+
+// Catalog tracks sandboxes across backends.
+type Catalog struct {
+	opts Options
+	log  *slog.Logger
+
+	mu        sync.Mutex
+	states    map[SandboxID]*state
+	listWarn  map[string]time.Time
+	published string
+	inflight  sync.WaitGroup
+}
+
+// New returns a Catalog.
+func New(opts Options) *Catalog {
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
+	}
+	if opts.RetryAfter == 0 {
+		opts.RetryAfter = 30 * time.Second
+	}
+	if opts.Publish == nil {
+		opts.Publish = func([]Sandbox) {}
+	}
+	return &Catalog{opts: opts, log: opts.Logger, states: map[SandboxID]*state{}, listWarn: map[string]time.Time{}}
+}
+
+// Run polls every backend until ctx ends.
+func (c *Catalog) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	for _, b := range c.opts.Backends {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			t := time.NewTicker(b.PollInterval)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					c.poll(ctx, b.Client)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	c.inflight.Wait()
+}
+
+// PollOnce polls every backend once and waits until the discoveries it
+// started finish, or until wait passes.
+func (c *Catalog) PollOnce(ctx context.Context, wait time.Duration) {
+	for _, b := range c.opts.Backends {
+		c.poll(ctx, b.Client)
+	}
+	done := make(chan struct{})
+	go func() { c.inflight.Wait(); close(done) }()
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+	case <-ctx.Done():
+	}
+}
+
+// Entries returns every known sandbox, ordered by name then id.
+func (c *Catalog) Entries() []Entry {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []Entry
+	for _, st := range c.states {
+		e := Entry{Sandbox: st.sb}
+		switch a := st.sb.Agent.(type) {
+		case Ready:
+			e.Exposed = c.selected(st.sb)
+			if !e.Exposed {
+				e.Reason = "not selected by --sandbox"
+			}
+		case Unavailable:
+			e.Reason = a.Reason
+		case Discovering:
+			e.Reason = "agent discovery has not finished"
+		}
+		if st.sb.Status != sbx.StatusRunning {
+			e.Exposed, e.Reason = false, "the sandbox is "+string(st.sb.Status)
+		}
+		out = append(out, e)
+	}
+	slices.SortFunc(out, func(a, b Entry) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID)) })
+	return out
+}
+
+func (c *Catalog) selected(sb Sandbox) bool {
+	if len(c.opts.Filter) == 0 {
+		return true
+	}
+	backend := sb.ID.Backend()
+	for _, f := range c.opts.Filter {
+		if f == sb.Name || f == sb.ID.Raw() || f == string(sb.ID) || f == backend+":"+sb.Name {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Catalog) poll(ctx context.Context, client sbx.Client) {
+	backend := client.Backend()
+	lctx, cancel := context.WithTimeout(ctx, callTimeout)
+	list, err := client.List(lctx)
+	cancel()
+	if err != nil {
+		c.mu.Lock()
+		last := c.listWarn[backend]
+		warn := time.Since(last) >= listWarnEvery
+		if warn {
+			c.listWarn[backend] = time.Now()
+		}
+		c.mu.Unlock()
+		if warn {
+			c.log.Warn("Could not list sandboxes; keeping the last known list", "backend", backend, "error", err)
+		}
+		return
+	}
+
+	c.mu.Lock()
+	seen := map[SandboxID]bool{}
+	var discover []*state
+	for _, info := range list {
+		id := NewSandboxID(backend, info.ID)
+		seen[id] = true
+		digests := strings.Join(info.KitDigests, ",")
+		st := c.states[id]
+		if st == nil {
+			st = &state{sb: Sandbox{ID: id, Name: info.Name, Status: info.Status, KitDigests: digests, Agent: Discovering{}}}
+			c.states[id] = st
+		}
+		wasRunning := st.sb.Status == sbx.StatusRunning
+		st.sb.Name = info.Name
+		st.sb.Status = info.Status
+		if info.Status != sbx.StatusRunning {
+			continue
+		}
+		switch {
+		case !wasRunning:
+			st.sb.Agent = Discovering{}
+			st.sb.KitDigests = digests
+			st.gen++
+			discover = append(discover, st)
+		case st.sb.KitDigests != digests:
+			st.sb.KitDigests = digests
+			st.gen++
+			discover = append(discover, st)
+		case !st.discovering && !st.retryAt.IsZero() && time.Now().After(st.retryAt):
+			discover = append(discover, st)
+		case !st.discovering && isDiscovering(st.sb.Agent):
+			discover = append(discover, st)
+		}
+	}
+	for id, st := range c.states {
+		if id.Backend() == backend && !seen[id] {
+			c.log.Info("Sandbox is gone", "sandbox", st.sb.Name, "sandbox_id", string(id))
+			delete(c.states, id)
+		}
+	}
+	for _, f := range c.opts.Filter {
+		if !c.filterMatchesAny(f) && filterBackendMatches(f, backend) {
+			c.log.Warn("--sandbox matches no sandbox", "sandbox", f)
+		}
+	}
+	for _, st := range discover {
+		if st.discovering {
+			continue
+		}
+		st.discovering = true
+		st.retryAt = time.Time{}
+		c.inflight.Add(1)
+		go c.discover(ctx, client, st.sb.ID, st.gen)
+	}
+	c.publishLocked()
+	c.mu.Unlock()
+}
+
+func isDiscovering(a AgentState) bool { _, ok := a.(Discovering); return ok }
+
+func (c *Catalog) filterMatchesAny(f string) bool {
+	for _, st := range c.states {
+		if c.matchOne(f, st.sb) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Catalog) matchOne(f string, sb Sandbox) bool {
+	return f == sb.Name || f == sb.ID.Raw() || f == string(sb.ID) || f == sb.ID.Backend()+":"+sb.Name
+}
+
+func filterBackendMatches(f, backend string) bool {
+	prefix, _, ok := strings.Cut(f, ":")
+	if !ok || (prefix != "local" && prefix != "cloud") {
+		return backend == "local" || backend == "cloud"
+	}
+	return prefix == backend
+}
+
+func (c *Catalog) discover(ctx context.Context, client sbx.Client, id SandboxID, gen int) {
+	defer c.inflight.Done()
+	agent, retry := discoverAgent(ctx, client, id.Raw())
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st := c.states[id]
+	if st == nil {
+		return
+	}
+	st.discovering = false
+	if st.gen != gen {
+		return
+	}
+	switch {
+	case agent == nil && retry:
+		st.retryAt = time.Now().Add(c.opts.RetryAfter)
+		return
+	case agent == nil:
+		return
+	}
+	if u, ok := agent.(Unavailable); ok && retry {
+		st.retryAt = time.Now().Add(c.opts.RetryAfter)
+		if _, wasReady := st.sb.Agent.(Ready); wasReady {
+			return
+		}
+		st.sb.Agent = u
+	} else {
+		st.sb.Agent = agent
+	}
+	switch a := st.sb.Agent.(type) {
+	case Ready:
+		c.log.Info("Sandbox agent discovered", "sandbox", st.sb.Name, "sandbox_id", string(id), "agent", a.Launch.Agent, "kit", a.Launch.Kit)
+	case Unavailable:
+		c.log.Info("Sandbox has no usable ACP agent", "sandbox", st.sb.Name, "sandbox_id", string(id), "reason", a.Reason)
+	}
+	c.publishLocked()
+}
+
+// discoverAgent runs discovery in one sandbox. A nil state with retry means
+// the sandbox stopped running; retry with a state means a transient failure.
+func discoverAgent(ctx context.Context, client sbx.Client, id string) (AgentState, bool) {
+	dctx, cancel := context.WithTimeout(ctx, discoveryTimeout)
+	defer cancel()
+	out, code, incomplete, err := client.Exec(dctx, id, kitacp.Argv(kitacp.KitRoot))
+	switch {
+	case errors.Is(err, sbx.ErrSandboxNotRunning):
+		return nil, false
+	case errors.Is(err, context.DeadlineExceeded) || dctx.Err() != nil:
+		return Unavailable{Reason: "discovery timed out"}, true
+	case err != nil:
+		return Unavailable{Reason: "discovery failed: " + oneLine(err.Error())}, true
+	case incomplete:
+		return Unavailable{Reason: "the kit descriptors exceed the daemon's output cap"}, false
+	case len(out) > kitacp.MaxOutput:
+		return Unavailable{Reason: "the kit descriptors exceed 1 MiB"}, false
+	case code == 127:
+		return Unavailable{Reason: "the sandbox image has no sh"}, false
+	case code != 0:
+		return Unavailable{Reason: "could not read kit descriptors: the script exited with " + strconv.Itoa(code)}, false
+	}
+	parsed, err := kitacp.Parse(out, kitacp.KitRoot)
+	if errors.Is(err, kitacp.ErrInvalidWorkingDir) {
+		return Unavailable{Reason: err.Error()}, false
+	}
+	if err != nil {
+		return Unavailable{Reason: "could not read kit descriptors: " + err.Error()}, false
+	}
+	launch, reason := kitacp.Choose(parsed.Kits)
+	if reason != "" {
+		return Unavailable{Reason: reason}, false
+	}
+	return Ready{Launch: Launch{Agent: launch.Agent, Kit: launch.Kit, Argv: launch.Argv, Env: launch.Env, DefaultCwd: parsed.WorkingDir}}, false
+}
+
+func (c *Catalog) publishLocked() {
+	var exposed []Sandbox
+	for _, st := range c.states {
+		if st.sb.Status == sbx.StatusRunning && c.selected(st.sb) {
+			exposed = append(exposed, st.sb)
+		}
+	}
+	slices.SortFunc(exposed, func(a, b Sandbox) int { return cmp.Compare(a.ID, b.ID) })
+	key := publishKey(exposed)
+	if key == c.published {
+		return
+	}
+	c.published = key
+	c.opts.Publish(exposed)
+}
+
+func publishKey(list []Sandbox) string {
+	var b strings.Builder
+	for _, sb := range list {
+		b.WriteString(string(sb.ID))
+		b.WriteByte(0)
+		b.WriteString(sb.Name)
+		b.WriteByte(0)
+		switch a := sb.Agent.(type) {
+		case Ready:
+			b.WriteString("ready\x00" + a.Launch.Agent + "\x00" + a.Launch.Kit + "\x00" + strings.Join(a.Launch.Argv, "\x01") + "\x00" + a.Launch.DefaultCwd)
+			for _, k := range slices.Sorted(maps.Keys(a.Launch.Env)) {
+				b.WriteString("\x00" + k + "=" + a.Launch.Env[k])
+			}
+		case Unavailable:
+			b.WriteString("unavailable")
+		default:
+			b.WriteString("discovering")
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func oneLine(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > 200 {
+		s = s[:200]
+	}
+	return s
+}
