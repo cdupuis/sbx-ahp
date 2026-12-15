@@ -353,6 +353,9 @@ func (c *Conn) dispatchAction(raw json.RawMessage) {
 	}
 	m.seq = p.ClientSeq
 	origin := &ahptypes.ActionOrigin{ClientId: c.clientID, ClientSeq: p.ClientSeq}
+	if id, ok := h.sandboxOf(ch); ok {
+		h.touch(id)
+	}
 
 	t, action, policy, reason := classify(ch.kind, p.Action)
 	if reason == "" && policy == policyEffect {

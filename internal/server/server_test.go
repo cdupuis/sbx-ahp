@@ -623,3 +623,29 @@ func TestNotificationsBeforeInitializeAreDropped(t *testing.T) {
 		t.Fatalf("a notification before initialize was answered: %v", m)
 	}
 }
+
+func TestInUseFollowsSessions(t *testing.T) {
+	hs := newHarness(t, harnessOptions{})
+	hs.host.SetSandboxes([]catalog.Sandbox{readySandbox("local:a1", "one"), readySandbox("cloud:b2", "two")})
+	c, _ := hs.connect("usage")
+	if got := hs.host.InUse("cloud"); len(got) != 0 {
+		t.Fatalf("in use before any session: %v", got)
+	}
+	provider := "cloud:b2"
+	if err := c.Request(context.Background(), "createSession", ahptypes.CreateSessionParams{Channel: sessionURI, Provider: &provider}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got := hs.host.InUse("cloud")
+	if len(got) != 1 || got[0].Sandbox != "cloud:b2" || time.Since(got[0].LastActivity) > time.Minute {
+		t.Fatalf("in use after createSession: %+v", got)
+	}
+	if local := hs.host.InUse("local"); len(local) != 0 {
+		t.Fatalf("local in use: %v", local)
+	}
+	if err := c.Request(context.Background(), "disposeSession", ahptypes.DisposeSessionParams{Channel: sessionURI}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := hs.host.InUse("cloud"); len(got) != 0 {
+		t.Fatalf("in use after disposeSession: %v", got)
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"github.com/cdupuis/sbx-ahp/internal/config"
 	"github.com/cdupuis/sbx-ahp/internal/host"
 	"github.com/cdupuis/sbx-ahp/internal/instance"
+	"github.com/cdupuis/sbx-ahp/internal/keepalive"
 	"github.com/cdupuis/sbx-ahp/internal/server"
 	"github.com/cdupuis/sbx-ahp/internal/token"
 )
@@ -101,6 +102,13 @@ func serve(ctx context.Context, args []string, env config.Env, factory clientFac
 	catCtx, stopCatalog := context.WithCancel(context.Background())
 	defer stopCatalog()
 	go cat.Run(catCtx)
+	for _, client := range clients {
+		if client.Backend() == "cloud" {
+			go keepalive.Run(catCtx, keepalive.Options{
+				Client: client, Usage: h, Keepalive: c.CloudKeepalive, IdleLimit: c.CloudIdleLimit, Logger: log,
+			})
+		}
+	}
 
 	tokens := server.NewTokenStore(tok)
 	srv := server.New(server.Options{Host: h, Tokens: tokens, AllowOrigins: c.AllowOrigins, MaxClients: c.MaxClients, Logger: log})

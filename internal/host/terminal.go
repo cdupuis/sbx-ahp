@@ -158,6 +158,7 @@ func (h *Host) createTerminal(r *request, p ahptypes.CreateTerminalParams) *rpcE
 			}
 			t := &terminal{uri: start.URI, sandbox: start.Sandbox, port: port, state: state, running: true}
 			h.terminals[t.uri] = t
+			h.touch(t.sandbox)
 			h.channels[t.uri] = &channel{uri: t.uri, kind: kindTerminal, terminal: state, subs: map[*Conn]struct{}{}}
 			h.log.Info("Terminal started", "terminal", t.uri, "sandbox_id", string(t.sandbox))
 			r.ok(nil)

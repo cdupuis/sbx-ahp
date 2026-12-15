@@ -69,6 +69,7 @@ type Host struct {
 
 	pendingTerminals   map[string]bool // terminal URIs whose shell is starting
 	pendingTerminalsOn map[catalog.SandboxID]int
+	lastActivity       map[catalog.SandboxID]time.Time
 }
 
 type channel struct {
@@ -121,6 +122,7 @@ func New(opts Options) *Host {
 
 		pendingTerminals:   map[string]bool{},
 		pendingTerminalsOn: map[catalog.SandboxID]int{},
+		lastActivity:       map[catalog.SandboxID]time.Time{},
 	}
 	if opts.ReplayMaxEnvelopes > 0 {
 		h.replay.maxEntries = opts.ReplayMaxEnvelopes
@@ -371,4 +373,47 @@ func sortedKeys[M ~map[K]V, K ~string, V any](m M) []K {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+// Use is a sandbox with open sessions or running terminals.
+type Use struct {
+	Sandbox      catalog.SandboxID
+	LastActivity time.Time // the last client action on its sessions or terminals
+}
+
+// InUse lists the sandboxes of a backend that have a session that is not
+// disposed or a running terminal.
+func (h *Host) InUse(backend string) []Use {
+	var out []Use
+	h.call(func() {
+		used := map[catalog.SandboxID]bool{}
+		for _, s := range h.sessions {
+			if !s.disposed {
+				used[s.sandbox] = true
+			}
+		}
+		for _, t := range h.terminals {
+			if t.running {
+				used[t.sandbox] = true
+			}
+		}
+		for _, id := range sortedKeys(used) {
+			if id.Backend() == backend {
+				out = append(out, Use{Sandbox: id, LastActivity: h.lastActivity[id]})
+			}
+		}
+	})
+	return out
+}
+
+func (h *Host) touch(id catalog.SandboxID) { h.lastActivity[id] = h.now() }
+
+func (h *Host) sandboxOf(ch *channel) (catalog.SandboxID, bool) {
+	if ch.owner != nil {
+		return ch.owner.sandbox, true
+	}
+	if t := h.terminals[ch.uri]; t != nil {
+		return t.sandbox, true
+	}
+	return "", false
 }

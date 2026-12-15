@@ -339,6 +339,7 @@ func (h *Host) createSession(r *request, p ahptypes.CreateSessionParams) *rpcErr
 	}
 	s.lastSummary = s.summaryFields()
 	h.sessions[s.uri] = s
+	h.touch(sb.ID)
 	h.channels[s.uri] = &channel{uri: s.uri, kind: kindSession, session: s.session, owner: s, subs: map[*Conn]struct{}{}}
 	h.channels[chatURI] = &channel{uri: chatURI, kind: kindChat, chat: s.chat, owner: s, subs: map[*Conn]struct{}{}}
 	h.log.Info("Session created", "session", s.uri, "sandbox", s.sandboxName, "sandbox_id", string(s.sandbox))
