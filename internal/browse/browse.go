@@ -47,14 +47,15 @@ type Browser struct {
 	Clients map[string]sbx.Client // by backend
 }
 
+// cleanPath normalizes an absolute path, such as one with a trailing slash.
 func cleanPath(p string) (string, error) {
 	if p == "" {
 		p = "/"
 	}
-	if !strings.HasPrefix(p, "/") || path.Clean(p) != p || strings.ContainsRune(p, 0) {
-		return "", fmt.Errorf("%w: %q is not a clean absolute path", host.ErrResourceInvalid, p)
+	if !strings.HasPrefix(p, "/") || strings.ContainsRune(p, 0) {
+		return "", fmt.Errorf("%w: %q is not an absolute path", host.ErrResourceInvalid, p)
 	}
-	return p, nil
+	return path.Clean(p), nil
 }
 
 func (b *Browser) exec(ctx context.Context, id catalog.SandboxID, argv []string) ([]byte, error) {

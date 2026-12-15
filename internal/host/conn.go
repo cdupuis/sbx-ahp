@@ -88,7 +88,7 @@ func (r *request) fail(e *rpcErr) {
 		return
 	}
 	r.replied = true
-	r.c.h.log.Debug("Answered a client request with an error", "code", e.code, "client_id", r.c.clientID)
+	r.c.h.log.Debug("Answered a client request with an error", "code", e.code, "message", e.message, "client_id", r.c.clientID)
 	r.c.peer.Send(errorMessage(*r.id, e.code, e.message, e.data))
 }
 
@@ -108,7 +108,15 @@ var fileMethods = map[string]bool{
 
 func (c *Conn) handle(in Inbound) {
 	h := c.h
-	h.log.Debug("Client message", "method", in.Method, "request", in.ID != nil, "channel", in.Channel, "client_id", c.clientID)
+	if strings.HasPrefix(in.Method, "resource") || in.Method == "createResourceWatch" {
+		var p struct {
+			URI string `json:"uri"`
+		}
+		_ = json.Unmarshal(in.Params, &p)
+		h.log.Debug("Client message", "method", in.Method, "uri", p.URI, "client_id", c.clientID)
+	} else {
+		h.log.Debug("Client message", "method", in.Method, "request", in.ID != nil, "channel", in.Channel, "client_id", c.clientID)
+	}
 	r := &request{c: c, id: in.ID}
 	if in.Method == "ping" {
 		r.ok(nil)
