@@ -402,7 +402,10 @@ func TestStateOnlyActionsAndSummary(t *testing.T) {
 	if root == nil || root.Terminals == nil || len(root.Agents) != 1 || root.Agents[0].DisplayName != "claude · one" {
 		t.Fatalf("root snapshot %+v", root)
 	}
-	if m := root.Agents[0].Models; len(m) != 1 || m[0].Id != "default" || m[0].Provider != "local:a1" {
+	if root.Agents[0].Provider != "locala1" {
+		t.Fatalf("provider %q", root.Agents[0].Provider)
+	}
+	if m := root.Agents[0].Models; len(m) != 1 || m[0].Id != "default" || m[0].Provider != "locala1" {
 		t.Fatalf("models %+v", m)
 	}
 	createSession(t, c, sessionURI)

@@ -61,10 +61,12 @@ A session's working directory names a sandbox path. sbx-ahp lists folders
 as VS Code can pick a workspace inside a sandbox. A client that sends a folder
 on its own machine instead gets the sandbox's default directory.
 
-Each exposed sandbox is one AHP agent. Its provider id is the sandbox id with
-its backend, such as `local:<id>` or `cloud:<id>`. Name a sandbox in a
-working directory or terminal `cwd` as `file:///sandboxes/<sandbox>/<path>`,
-where `<sandbox>` is that id or a unique sandbox name.
+Each exposed sandbox is one AHP agent. Its provider id is the backend and the
+sandbox id with only lowercase letters and digits kept, such as
+`locald4d1c0386bcf…`, because clients such as VS Code build URI schemes from
+it. Name a sandbox in a working directory or terminal `cwd` as
+`file:///sandboxes/<sandbox>/<path>`, where `<sandbox>` is a unique sandbox
+name or its backend-qualified id, such as `local:<id>`.
 
 `sbx-ahp token --rotate` replaces the token. The running gateway notices within
 two seconds and closes every connection.

@@ -191,6 +191,21 @@ func (h *Host) setSandboxes(list []catalog.Sandbox) {
 	}})
 }
 
+// providerID is a sandbox's AHP provider id: its backend-qualified id with
+// only lowercase letters and digits kept. Clients such as VS Code build URI
+// schemes from provider ids and split them at the last "-".
+func providerID(id catalog.SandboxID) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			return r
+		case r >= 'A' && r <= 'Z':
+			return r + ('a' - 'A')
+		}
+		return -1
+	}, string(id))
+}
+
 func agentInfo(sb *catalog.Sandbox) ahptypes.AgentInfo {
 	launch := sb.Agent.(catalog.Ready).Launch
 	name := launch.ShortName() + " · " + sb.Name
@@ -198,13 +213,13 @@ func agentInfo(sb *catalog.Sandbox) ahptypes.AgentInfo {
 		name += " (cloud)"
 	}
 	return ahptypes.AgentInfo{
-		Provider:    string(sb.ID),
+		Provider:    providerID(sb.ID),
 		DisplayName: name,
 		Description: "Sandbox " + sb.Name + ", kit " + launch.Kit,
 		// Clients such as VS Code send no prompt without a model to select.
 		// The one model stands for the agent's own configured model; sbx-ahp
 		// ignores the selection.
-		Models: []ahptypes.SessionModelInfo{{Id: "default", Provider: string(sb.ID), Name: "Agent default"}},
+		Models: []ahptypes.SessionModelInfo{{Id: "default", Provider: providerID(sb.ID), Name: "Agent default"}},
 	}
 }
 
@@ -293,7 +308,7 @@ func (h *Host) createSession(r *request, p ahptypes.CreateSessionParams) *rpcErr
 		sb = h.exposed[0]
 	} else {
 		for _, e := range h.exposed {
-			if string(e.ID) == *p.Provider {
+			if providerID(e.ID) == *p.Provider || string(e.ID) == *p.Provider {
 				sb = e
 			}
 		}
@@ -329,7 +344,7 @@ func (h *Host) createSession(r *request, p ahptypes.CreateSessionParams) *rpcErr
 		uri: p.Channel, chatURI: chatURI, sandbox: sb.ID, sandboxName: sb.Name, createdAt: now, phase: PhaseCreating,
 	}
 	s.session = &ahptypes.SessionState{
-		Provider:           string(sb.ID),
+		Provider:           providerID(sb.ID),
 		Title:              title,
 		Status:             ahptypes.SessionStatusIdle,
 		Lifecycle:          ahptypes.SessionLifecycleCreating,
@@ -338,7 +353,7 @@ func (h *Host) createSession(r *request, p ahptypes.CreateSessionParams) *rpcErr
 		Chats:              []ahptypes.ChatSummary{{Resource: chatURI, Title: title, Status: ahptypes.SessionStatusIdle, ModifiedAt: now}},
 		DefaultChat:        &chatURI,
 	}
-	provider := string(sb.ID)
+	provider := providerID(sb.ID)
 	s.chat = &ahptypes.ChatState{
 		Resource: chatURI, Title: title, Status: ahptypes.SessionStatusIdle, ModifiedAt: now,
 		Provider: &provider, Turns: []ahptypes.Turn{},

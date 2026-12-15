@@ -293,7 +293,8 @@ func run(t *testing.T, b backend) {
 	}
 	defaultCwd := strings.TrimSpace(string(pwd.Stdout))
 
-	provider := b.name + ":" + sb.ID()
+	sandboxID := b.name + ":" + sb.ID()
+	provider := providerOf(sandboxID)
 	c := connect(t, gw)
 	waitForAgent(t, c, provider)
 
@@ -318,7 +319,7 @@ func run(t *testing.T, b backend) {
 	t.Run("10.15 chat and terminal", func(t *testing.T) {
 		s := c.ready(t, provider)
 		st := c.sessionState(t, s)
-		wantDir := "file:///sandboxes/" + provider + defaultCwd
+		wantDir := "file:///sandboxes/" + sandboxID + defaultCwd
 		if len(st.WorkingDirectories) != 1 || st.WorkingDirectories[0] != wantDir {
 			t.Errorf("workingDirectories %v, want %s", st.WorkingDirectories, wantDir)
 		}
@@ -341,7 +342,7 @@ func run(t *testing.T, b backend) {
 		c.action(t, s.chat, ahptypes.ActionTypeChatDelta)
 		c.dispatch(t, s.chat, &ahptypes.ChatTurnCancelledAction{Type: ahptypes.ActionTypeChatTurnCancelled, TurnId: turnID})
 
-		cwd := "file:///sandboxes/" + provider + "/"
+		cwd := "file:///sandboxes/" + sandboxID + "/"
 		uri := "ahp-terminal:/e2e"
 		claim := ahptypes.TerminalClaim{Value: &ahptypes.TerminalClientClaim{Kind: ahptypes.TerminalClaimKindClient, ClientId: "e2e"}}
 		if err := c.Request(context.Background(), "createTerminal", ahptypes.CreateTerminalParams{Channel: uri, Claim: claim, Cwd: &cwd}, nil); err != nil {
@@ -376,7 +377,7 @@ func run(t *testing.T, b backend) {
 		c.prompt(t, s, "slow")
 		c.action(t, s.chat, ahptypes.ActionTypeChatDelta)
 		uri := "ahp-terminal:/crash"
-		cwd := "file:///sandboxes/" + provider + "/"
+		cwd := "file:///sandboxes/" + sandboxID + "/"
 		claim := ahptypes.TerminalClaim{Value: &ahptypes.TerminalClientClaim{Kind: ahptypes.TerminalClaimKindClient, ClientId: "e2e"}}
 		if err := c.Request(context.Background(), "createTerminal", ahptypes.CreateTerminalParams{Channel: uri, Claim: claim, Cwd: &cwd}, nil); err != nil {
 			t.Fatal(err)
@@ -398,6 +399,19 @@ func run(t *testing.T, b backend) {
 			t.Fatalf("processes left running after restart: %v", running)
 		}
 	})
+}
+
+// providerOf mirrors the gateway's provider ids: lowercase letters and digits.
+func providerOf(sandboxID string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			return r
+		case r >= 'A' && r <= 'Z':
+			return r + ('a' - 'A')
+		}
+		return -1
+	}, sandboxID)
 }
 
 // listArgs keeps the backend flags list takes.
