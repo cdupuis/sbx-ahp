@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/cdupuis/sbx-ahp/internal/sbx"
 	"github.com/cdupuis/sbx-ahp/internal/server"
 	"github.com/cdupuis/sbx-ahp/internal/session"
+	"github.com/cdupuis/sbx-ahp/internal/terminal"
 	"github.com/cdupuis/sbx-ahp/internal/token"
 )
 
@@ -89,6 +91,7 @@ func serve(ctx context.Context, args []string, env config.Env, factory clientFac
 		byBackend[client.Backend()] = client
 	}
 	launcher := &session.Launcher{Clients: byBackend, Version: readBuild().version, Logger: log}
+	terminals := &terminal.Starter{Clients: byBackend, Logger: log}
 	hostCtx, stopHost := context.WithCancel(context.Background())
 	defer stopHost()
 	h := host.New(host.Options{
@@ -97,8 +100,10 @@ func serve(ctx context.Context, args []string, env config.Env, factory clientFac
 		MaxSessionsPerSandbox:  c.MaxSessionsPerSandbox,
 		MaxTerminalsPerSandbox: c.MaxTerminalsPerSandbox,
 		Launcher:               launcher,
+		Terminals:              terminals,
 	})
 	launcher.Host = h
+	terminals.Host = h
 	go h.Run(hostCtx)
 
 	cat := catalog.New(catalog.Options{
@@ -147,7 +152,10 @@ func serve(ctx context.Context, args []string, env config.Env, factory clientFac
 		h.CloseAll(websocket.StatusGoingAway, "sbx-ahp is shutting down")
 		stopCatalog()
 		h.Shutdown()
-		launcher.Shutdown()
+		var stopped sync.WaitGroup
+		stopped.Go(launcher.Shutdown)
+		stopped.Go(terminals.Shutdown)
+		stopped.Wait()
 		srv.Wait()
 		close(finished)
 	}()

@@ -782,3 +782,125 @@ func TestGatewayReconnectDuringTurn(t *testing.T) {
 	}
 	g.waitReport("a", "cancel received")
 }
+
+func (c *gwClient) createTerminal(p ahptypes.CreateTerminalParams) error {
+	return c.Request(context.Background(), "createTerminal", p, nil)
+}
+
+func clientClaim(id string) ahptypes.TerminalClaim {
+	return ahptypes.TerminalClaim{Value: &ahptypes.TerminalClientClaim{Kind: ahptypes.TerminalClaimKindClient, ClientId: id}}
+}
+
+func TestGatewayTerminals(t *testing.T) {
+	g := newGateway(t, "a", "b")
+	c := g.client("term")
+	ctx := context.Background()
+
+	if err := c.createTerminal(ahptypes.CreateTerminalParams{Channel: "ahp-terminal:/t0", Claim: clientClaim("term")}); err == nil ||
+		!strings.Contains(err.Error(), "name a sandbox") {
+		t.Fatalf("no sandbox named: %v", err)
+	}
+	cwd := "file:///sandboxes/a/work"
+	if err := c.createTerminal(ahptypes.CreateTerminalParams{Channel: "ahp-terminal:/t1", Claim: clientClaim("term"), Cwd: &cwd}); err != nil {
+		t.Fatal(err)
+	}
+	ev := c.next(func(ev ahp.ClientEvent) bool {
+		_, typ, ok := actionOf(ev)
+		return ok && typ == ahptypes.ActionTypeRootTerminalsChanged
+	})
+	env, _, _ := actionOf(ev)
+	if list := env.Action.Value.(*ahptypes.RootTerminalsChangedAction).Terminals; len(list) != 1 || list[0].Title != "a shell" {
+		t.Fatalf("terminals %+v", list)
+	}
+	started := g.d.Started()
+	if last := started[len(started)-1]; !last.PTY || last.WorkingDir != "/work" || last.Env["TERM"] != "xterm-256color" || last.SandboxID != "a" {
+		t.Fatalf("shell start %+v", last)
+	}
+	st := c.terminalState("ahp-terminal:/t1")
+	if st.IsPty == nil || !*st.IsPty || *st.Cols != 80 || *st.Rows != 24 {
+		t.Fatalf("terminal state %+v", st)
+	}
+	c.dispatch("ahp-terminal:/t1", &ahptypes.TerminalResizedAction{Type: ahptypes.ActionTypeTerminalResized, Cols: 2000, Rows: 10})
+	if env := c.action("ahp-terminal:/t1", ahptypes.ActionTypeTerminalResized); env.RejectionReason == nil || *env.RejectionReason != "size out of range" {
+		t.Fatalf("oversized resize: %v", env.RejectionReason)
+	}
+	c.dispatch("ahp-terminal:/t1", &ahptypes.TerminalInputAction{Type: ahptypes.ActionTypeTerminalInput, Data: "echo marker; exit 7\r"})
+	var output strings.Builder
+	for {
+		env := c.action("ahp-terminal:/t1", ahptypes.ActionTypeTerminalData, ahptypes.ActionTypeTerminalExited)
+		if a, ok := env.Action.Value.(*ahptypes.TerminalDataAction); ok {
+			output.WriteString(a.Data)
+			continue
+		}
+		exited := env.Action.Value.(*ahptypes.TerminalExitedAction)
+		if exited.ExitCode == nil || *exited.ExitCode != 7 {
+			t.Fatalf("exit %v", exited.ExitCode)
+		}
+		break
+	}
+	if !strings.Contains(output.String(), "marker") {
+		t.Fatalf("output %q", output.String())
+	}
+	c.dispatch("ahp-terminal:/t1", &ahptypes.TerminalInputAction{Type: ahptypes.ActionTypeTerminalInput, Data: "x"})
+	if env := c.action("ahp-terminal:/t1", ahptypes.ActionTypeTerminalInput); env.RejectionReason == nil || *env.RejectionReason != "the terminal has exited" {
+		t.Fatalf("input after exit: %v", env.RejectionReason)
+	}
+
+	s := c.ready("local:b")
+	claim := ahptypes.TerminalClaim{Value: &ahptypes.TerminalSessionClaim{Kind: ahptypes.TerminalClaimKindSession, Session: s.uri, Chat: s.chat}}
+	for i := range 4 {
+		if err := c.createTerminal(ahptypes.CreateTerminalParams{Channel: fmt.Sprintf("ahp-terminal:/b%d", i), Claim: claim}); err != nil {
+			t.Fatalf("terminal %d in b: %v", i, err)
+		}
+	}
+	if err := c.createTerminal(ahptypes.CreateTerminalParams{Channel: "ahp-terminal:/b4", Claim: claim}); err == nil || !strings.Contains(err.Error(), "limit of 4 terminals") {
+		t.Fatalf("fifth terminal: %v", err)
+	}
+	if err := c.Request(ctx, "disposeTerminal", ahptypes.DisposeTerminalParams{Channel: "ahp-terminal:/b0"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(gwWait)
+	for {
+		hup := false
+		for _, sig := range g.d.Signals() {
+			if sig.SandboxID == "b" && sig.Signal == "hup" {
+				hup = true
+			}
+		}
+		if hup {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("disposeTerminal sent no hup")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	c.terminalState("ahp-terminal:/b1")
+	g.d.SetStatus("b", "stopped")
+	exited := c.action("ahp-terminal:/b1", ahptypes.ActionTypeTerminalExited)
+	if exited.Action.Value.(*ahptypes.TerminalExitedAction).ExitCode != nil {
+		t.Fatal("a terminal of a stopped sandbox reported an exit code")
+	}
+}
+
+// terminalState subscribes to a terminal and decodes its snapshot by hand:
+// the AHP Go client v1.1.0 decodes every state with a lifecycle field, which
+// terminal states have, as a session state.
+func (c *gwClient) terminalState(uri string) *ahptypes.TerminalState {
+	c.t.Helper()
+	c.AttachSubscription(uri)
+	var res struct {
+		Snapshot struct {
+			State ahptypes.TerminalState `json:"state"`
+		} `json:"snapshot"`
+	}
+	var raw json.RawMessage
+	if err := c.Request(context.Background(), "subscribe", ahptypes.SubscribeParams{Channel: uri}, &raw); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		c.t.Fatal(err)
+	}
+	return &res.Snapshot.State
+}
