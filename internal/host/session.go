@@ -1,0 +1,423 @@
+package host
+
+import (
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/microsoft/agent-host-protocol/clients/go/ahptypes"
+
+	"github.com/cdupuis/sbx-ahp/internal/catalog"
+)
+
+// SessionPhase is where a session is in its life.
+type SessionPhase int
+
+const (
+	PhaseCreating SessionPhase = iota
+	PhaseReady
+	PhaseFailed
+	PhaseAgentLost
+	PhaseDisposed
+)
+
+// SessionStart is what a Launcher needs to start a session's agent.
+type SessionStart struct {
+	URI     string
+	Sandbox catalog.SandboxID
+	Launch  catalog.Launch
+	Cwd     string
+}
+
+// Launcher starts the ACP side of sessions. StartSession is called on the
+// host goroutine and must not block; the session reports back through the
+// host's Session methods.
+type Launcher interface {
+	StartSession(start SessionStart) SessionPort
+}
+
+// SessionPort carries the host's requests to one session's agent. Every
+// method is called on the host goroutine and must not block.
+type SessionPort interface {
+	// CanAccept reports whether the session's queue has room for a request.
+	CanAccept() bool
+	Prompt(turnID, text string)
+	// AnswerPermission answers a permission request with an ACP option id,
+	// or "" for cancelled.
+	AnswerPermission(toolCallID, optionID string)
+	// AnswerInput answers an elicitation.
+	AnswerInput(requestID string, answer InputAnswer)
+	// Cancel sends ACP session/cancel.
+	Cancel()
+	// Kill ends the agent process.
+	Kill()
+}
+
+type session struct {
+	uri         string
+	chatURI     string
+	sandbox     catalog.SandboxID
+	sandboxName string
+	createdAt   string
+	phase       SessionPhase
+	disposed    bool
+	port        SessionPort
+	session     *ahptypes.SessionState
+	chat        *ahptypes.ChatState
+	lastSummary summaryFields
+	turn        turnState
+}
+
+type summaryFields struct {
+	title      string
+	status     ahptypes.SessionStatus
+	modifiedAt string
+}
+
+func (s *session) summaryFields() summaryFields {
+	return summaryFields{title: s.session.Title, status: s.session.Status, modifiedAt: s.chat.ModifiedAt}
+}
+
+func (s *session) summary() ahptypes.SessionSummary {
+	chatStatus := s.chat.Status
+	return ahptypes.SessionSummary{
+		Provider:           s.session.Provider,
+		Title:              s.session.Title,
+		Status:             s.session.Status,
+		WorkingDirectories: s.session.WorkingDirectories,
+		Resource:           s.uri,
+		CreatedAt:          s.createdAt,
+		ModifiedAt:         s.chat.ModifiedAt,
+		Chats:              []ahptypes.SessionChatSummary{{Resource: s.chatURI, Title: s.chat.Title, Status: &chatStatus}},
+		DefaultChat:        s.session.DefaultChat,
+	}
+}
+
+// syncSummary sends root/sessionSummaryChanged with the summary fields that
+// changed since the last one.
+func (h *Host) syncSummary(s *session) {
+	now := s.summaryFields()
+	last := s.lastSummary
+	if now == last {
+		return
+	}
+	s.lastSummary = now
+	var p ahptypes.PartialSessionSummary
+	if now.title != last.title {
+		p.Title = &now.title
+	}
+	if now.status != last.status {
+		p.Status = &now.status
+	}
+	if now.modifiedAt != last.modifiedAt {
+		p.ModifiedAt = &now.modifiedAt
+	}
+	h.notifyRoot("root/sessionSummaryChanged", ahptypes.SessionSummaryChangedParams{
+		Channel: ahptypes.RootResourceURI, Session: s.uri, Changes: p,
+	})
+}
+
+var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+const (
+	sessionScheme = "ahp-session:/"
+	chatScheme    = "ahp-chat:/"
+	sandboxPrefix = "file:///sandboxes/"
+)
+
+// rpcErr is a JSON-RPC error a method answers with.
+type rpcErr struct {
+	code    int32
+	message string
+	data    any
+}
+
+func (e *rpcErr) Error() string { return e.message }
+
+func invalidParams(format string, args ...any) *rpcErr {
+	return &rpcErr{code: ahptypes.ErrorCodeInvalidParams, message: fmt.Sprintf(format, args...)}
+}
+
+// SetSandboxes replaces the exposed sandboxes. Sessions and terminals on a
+// sandbox that is no longer listed end.
+func (h *Host) SetSandboxes(list []catalog.Sandbox) {
+	h.do(func() { h.setSandboxes(list) })
+}
+
+func (h *Host) setSandboxes(list []catalog.Sandbox) {
+	next := map[catalog.SandboxID]*catalog.Sandbox{}
+	for i := range list {
+		sb := list[i]
+		next[sb.ID] = &sb
+	}
+	for _, uri := range sortedKeys(h.sessions) {
+		s := h.sessions[uri]
+		if _, ok := next[s.sandbox]; !ok {
+			h.endSession(s, "sandboxGone", "the sandbox "+s.sandboxName+" stopped or is no longer exposed")
+		}
+	}
+	for _, uri := range sortedKeys(h.terminals) {
+		t := h.terminals[uri]
+		if _, ok := next[t.sandbox]; !ok {
+			h.endTerminal(t)
+		}
+	}
+	h.sandboxes = next
+	h.exposed = h.exposed[:0]
+	for _, sb := range next {
+		if _, ok := sb.Agent.(catalog.Ready); ok {
+			h.exposed = append(h.exposed, sb)
+		}
+	}
+	slices.SortFunc(h.exposed, func(a, b *catalog.Sandbox) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
+	})
+	agents := make([]ahptypes.AgentInfo, 0, len(h.exposed))
+	for _, sb := range h.exposed {
+		agents = append(agents, agentInfo(sb))
+	}
+	if string(mustJSON(agents)) == string(mustJSON(h.root.Agents)) {
+		return
+	}
+	h.dispatch(ahptypes.RootResourceURI, ahptypes.StateAction{Value: &ahptypes.RootAgentsChangedAction{
+		Type: ahptypes.ActionTypeRootAgentsChanged, Agents: agents,
+	}})
+}
+
+func agentInfo(sb *catalog.Sandbox) ahptypes.AgentInfo {
+	launch := sb.Agent.(catalog.Ready).Launch
+	name := launch.ShortName() + " · " + sb.Name
+	if sb.ID.Backend() == "cloud" {
+		name += " (cloud)"
+	}
+	return ahptypes.AgentInfo{
+		Provider:    string(sb.ID),
+		DisplayName: name,
+		Description: "Sandbox " + sb.Name + ", kit " + launch.Kit,
+		Models:      []ahptypes.SessionModelInfo{},
+	}
+}
+
+// readySandbox returns the exposed, Ready sandbox named by x: an id, else a
+// name unique among exposed sandboxes, optionally prefixed with its backend.
+func (h *Host) readySandbox(x string) (*catalog.Sandbox, bool) {
+	for _, sb := range h.exposed {
+		if string(sb.ID) == x {
+			return sb, true
+		}
+	}
+	backend, name, qualified := strings.Cut(x, ":")
+	if !qualified || (backend != "local" && backend != "cloud") {
+		backend, name = "", x
+	}
+	var found *catalog.Sandbox
+	for _, sb := range h.exposed {
+		if sb.Name == name && (backend == "" || sb.ID.Backend() == backend) {
+			if found != nil {
+				return nil, false
+			}
+			found = sb
+		}
+	}
+	return found, found != nil
+}
+
+// parseSandboxURI resolves file:///sandboxes/<x><path>.
+func (h *Host) parseSandboxURI(raw string) (*catalog.Sandbox, string, error) {
+	if !strings.HasPrefix(raw, sandboxPrefix) {
+		return nil, "", invalidParams("%q is not a sandbox URI (file:///sandboxes/<sandbox>/<path>)", raw)
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, "", invalidParams("%q is not a sandbox URI", raw)
+	}
+	rest := strings.TrimPrefix(u.EscapedPath(), "/sandboxes/")
+	segment, escapedPath, hasPath := strings.Cut(rest, "/")
+	x, err := url.PathUnescape(segment)
+	if err != nil || x == "" {
+		return nil, "", invalidParams("name a sandbox: set cwd to file:///sandboxes/<sandbox>/")
+	}
+	path := ""
+	if hasPath {
+		if path, err = url.PathUnescape("/" + escapedPath); err != nil {
+			return nil, "", invalidParams("%q has an invalid path", raw)
+		}
+		if path == "/" {
+			path = ""
+		}
+	}
+	sb, ok := h.readySandbox(x)
+	if !ok {
+		return nil, "", invalidParams("sandbox %q is not exposed by sbx-ahp, or its name is ambiguous", x)
+	}
+	return sb, path, nil
+}
+
+func sandboxURI(id catalog.SandboxID, path string) string {
+	return sandboxPrefix + url.PathEscape(string(id)) + (&url.URL{Path: path}).EscapedPath()
+}
+
+func (h *Host) sessionsOn(id catalog.SandboxID) int {
+	n := 0
+	for _, s := range h.sessions {
+		if s.sandbox == id && !s.disposed {
+			n++
+		}
+	}
+	return n
+}
+
+func (h *Host) createSession(r *request, p ahptypes.CreateSessionParams) *rpcErr {
+	uuid, ok := strings.CutPrefix(p.Channel, sessionScheme)
+	if !ok || !uuidPattern.MatchString(uuid) {
+		return invalidParams("channel must be ahp-session:/<uuid>")
+	}
+	if _, exists := h.channels[p.Channel]; exists {
+		return &rpcErr{code: ahptypes.ErrorCodeSessionAlreadyExists, message: "session " + p.Channel + " already exists"}
+	}
+	var sb *catalog.Sandbox
+	if p.Provider == nil {
+		if len(h.exposed) != 1 {
+			return &rpcErr{code: ahptypes.ErrorCodeProviderNotFound, message: "name a provider: sbx-ahp exposes " + fmt.Sprint(len(h.exposed)) + " agents"}
+		}
+		sb = h.exposed[0]
+	} else {
+		for _, e := range h.exposed {
+			if string(e.ID) == *p.Provider {
+				sb = e
+			}
+		}
+		if sb == nil {
+			return &rpcErr{code: ahptypes.ErrorCodeProviderNotFound, message: "provider " + *p.Provider + " is not an exposed sandbox"}
+		}
+	}
+	if n := h.sessionsOn(sb.ID); n >= h.opts.MaxSessionsPerSandbox {
+		return &rpcErr{code: ahptypes.ErrorCodePermissionDenied,
+			message: fmt.Sprintf("sandbox %s has reached its limit of %d sessions", sb.Name, h.opts.MaxSessionsPerSandbox)}
+	}
+	launch := sb.Agent.(catalog.Ready).Launch
+	cwd := launch.DefaultCwd
+	wd := sandboxURI(sb.ID, launch.DefaultCwd)
+	if len(p.WorkingDirectories) > 0 {
+		named, path, err := h.parseSandboxURI(p.WorkingDirectories[0])
+		if err != nil {
+			return err.(*rpcErr)
+		}
+		if named.ID != sb.ID {
+			return invalidParams("the working directory names sandbox %s, not the provider's sandbox %s", named.Name, sb.Name)
+		}
+		wd = p.WorkingDirectories[0]
+		if path != "" {
+			cwd = path
+		}
+	}
+
+	now := h.timestamp()
+	chatURI := chatScheme + uuid
+	title := "New session"
+	s := &session{
+		uri: p.Channel, chatURI: chatURI, sandbox: sb.ID, sandboxName: sb.Name, createdAt: now, phase: PhaseCreating,
+	}
+	s.session = &ahptypes.SessionState{
+		Provider:           string(sb.ID),
+		Title:              title,
+		Status:             ahptypes.SessionStatusIdle,
+		Lifecycle:          ahptypes.SessionLifecycleCreating,
+		WorkingDirectories: []string{wd},
+		ActiveClients:      []ahptypes.SessionActiveClient{},
+		Chats:              []ahptypes.ChatSummary{{Resource: chatURI, Title: title, Status: ahptypes.SessionStatusIdle, ModifiedAt: now}},
+		DefaultChat:        &chatURI,
+	}
+	provider := string(sb.ID)
+	s.chat = &ahptypes.ChatState{
+		Resource: chatURI, Title: title, Status: ahptypes.SessionStatusIdle, ModifiedAt: now,
+		Provider: &provider, Turns: []ahptypes.Turn{},
+	}
+	s.lastSummary = s.summaryFields()
+	h.sessions[s.uri] = s
+	h.channels[s.uri] = &channel{uri: s.uri, kind: kindSession, session: s.session, owner: s, subs: map[*Conn]struct{}{}}
+	h.channels[chatURI] = &channel{uri: chatURI, kind: kindChat, chat: s.chat, owner: s, subs: map[*Conn]struct{}{}}
+	h.log.Info("Session created", "session", s.uri, "sandbox", s.sandboxName, "sandbox_id", string(s.sandbox))
+
+	r.ok(nil)
+	h.notifyRoot("root/sessionAdded", ahptypes.SessionAddedParams{Channel: ahptypes.RootResourceURI, Summary: s.summary()})
+	h.setActiveSessions()
+	if h.opts.Launcher != nil {
+		s.port = h.opts.Launcher.StartSession(SessionStart{URI: s.uri, Sandbox: sb.ID, Launch: launch, Cwd: cwd})
+	}
+	return nil
+}
+
+func (h *Host) disposeSession(uri string) *rpcErr {
+	s := h.sessions[uri]
+	if s == nil || s.disposed {
+		return &rpcErr{code: ahptypes.ErrorCodeNotFound, message: "no session " + uri}
+	}
+	h.removeSession(s)
+	return nil
+}
+
+// endSession ends a session whose sandbox went away.
+func (h *Host) endSession(s *session, errorType, message string) {
+	if s.turn.active != "" {
+		h.endTurnWithError(s, errorType, message)
+	}
+	h.removeSession(s)
+}
+
+func (h *Host) removeSession(s *session) {
+	h.cancelPending(s)
+	if s.port != nil {
+		s.port.Kill()
+	}
+	s.disposed = true
+	s.phase = PhaseDisposed
+	h.removeChannel(s.uri)
+	h.removeChannel(s.chatURI)
+	delete(h.sessions, s.uri)
+	h.log.Info("Session removed", "session", s.uri, "sandbox", s.sandboxName)
+	h.notifyRoot("root/sessionRemoved", ahptypes.SessionRemovedParams{Channel: ahptypes.RootResourceURI, Session: s.uri})
+	h.setActiveSessions()
+}
+
+func (h *Host) listSessions(p ahptypes.ListSessionsParams) ahptypes.ListSessionsResult {
+	all := make([]*session, 0, len(h.sessions))
+	for _, s := range h.sessions {
+		all = append(all, s)
+	}
+	slices.SortFunc(all, func(a, b *session) int {
+		return cmp.Or(cmp.Compare(b.chat.ModifiedAt, a.chat.ModifiedAt), cmp.Compare(a.uri, b.uri))
+	})
+	offset := 0
+	if p.Cursor != nil {
+		offset = min(decodeCursor(*p.Cursor), len(all))
+	}
+	end := len(all)
+	if p.Limit != nil && *p.Limit > 0 && offset+int(*p.Limit) < end {
+		end = offset + int(*p.Limit)
+	}
+	res := ahptypes.ListSessionsResult{Items: []ahptypes.SessionSummary{}}
+	for _, s := range all[offset:end] {
+		res.Items = append(res.Items, s.summary())
+	}
+	if end < len(all) {
+		next := encodeCursor(end)
+		res.NextCursor = &next
+	}
+	return res
+}
+
+func decodeParams[T any](raw json.RawMessage) (T, *rpcErr) {
+	var v T
+	if len(raw) == 0 {
+		raw = json.RawMessage("{}")
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return v, invalidParams("invalid params: %v", err)
+	}
+	return v, nil
+}

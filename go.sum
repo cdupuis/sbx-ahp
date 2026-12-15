@@ -1,0 +1,4 @@
+github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=
+github.com/coder/websocket v1.8.15/go.mod h1:NX3SzP+inril6yawo5CQXx8+fk145lPDC6pumgx0mVg=
+github.com/microsoft/agent-host-protocol/clients/go v1.1.0 h1:t7RjrATv/GVBhRyXVdn/LHEOhnIjieP0nyb/54nwKIw=
+github.com/microsoft/agent-host-protocol/clients/go v1.1.0/go.mod h1:5eYn2TLN5zKxj6zSyIpA1pHUKzQrX/rQB4M9vl0lSLE=
