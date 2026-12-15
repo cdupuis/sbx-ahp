@@ -5,7 +5,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -83,7 +82,7 @@ func TestParseListDropsBadNames(t *testing.T) {
 
 func TestCleanPath(t *testing.T) {
 	for _, bad := range []string{"relative", "/a\x00b"} {
-		if _, err := cleanPath(strings.ReplaceAll(bad, "\\x00", "\x00")); err == nil {
+		if _, err := cleanPath(bad); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
 	}

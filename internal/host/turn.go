@@ -80,19 +80,19 @@ func (h *Host) precondition(ch *channel, a ahptypes.StateAction) string {
 		if a.EditedToolInput != nil {
 			return "editing tool input is not supported by sbx-ahp"
 		}
+		if s.turn.answered[a.ToolCallId] {
+			return "already answered"
+		}
 		p := s.turn.pending[a.ToolCallId]
 		if a.TurnId != s.turn.active || p == nil || p.kind != pendingPermission {
-			if s.turn.active != "" && a.TurnId == s.turn.active && s.turn.answered[a.ToolCallId] {
-				return "already answered"
-			}
 			return "the tool call is not waiting for confirmation"
 		}
 	case *ahptypes.ChatInputCompletedAction:
+		if s.turn.answered[a.RequestId] {
+			return "already answered"
+		}
 		p := s.turn.pending[a.RequestId]
 		if s.turn.active == "" || p == nil || p.kind != pendingElicitation {
-			if s.turn.active != "" && s.turn.answered[a.RequestId] {
-				return "already answered"
-			}
 			return "the input request is not pending"
 		}
 		if a.Response == ahptypes.ChatInputResponseKindAccept {
