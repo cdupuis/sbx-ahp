@@ -694,3 +694,18 @@ func TestLocalWorkingDirectoryIsIgnored(t *testing.T) {
 		t.Fatalf("workingDirectories %v", got)
 	}
 }
+
+func TestResolveSessionConfigIsEmpty(t *testing.T) {
+	hs := newHarness(t, harnessOptions{})
+	c, _ := hs.connect("config")
+	var res ahptypes.ResolveSessionConfigResult
+	err := c.Request(context.Background(), "resolveSessionConfig", ahptypes.ResolveSessionConfigParams{
+		Channel: ahptypes.RootResourceURI, Config: map[string]json.RawMessage{"x": json.RawMessage(`1`)},
+	}, &res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Schema.Type != "object" || len(res.Schema.Properties) != 0 || string(res.Values["x"]) != "1" {
+		t.Fatalf("result %+v", res)
+	}
+}

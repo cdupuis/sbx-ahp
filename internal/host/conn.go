@@ -94,7 +94,7 @@ func (r *request) fail(e *rpcErr) {
 
 var unsupportedMethods = map[string]bool{
 	"createChat": true, "disposeChat": true, "moveChat": true, "fetchTurns": true, "fetchDeferredTurns": true,
-	"completions": true, "resolveSessionConfig": true, "sessionConfigCompletions": true, "authenticate": true,
+	"completions": true, "sessionConfigCompletions": true, "authenticate": true,
 	"createSearch": true, "createTcpConnection": true, "invokeChangesetOperation": true,
 	"listAutomationTriggerDefinitions": true, "runAutomation": true, "fetchAutomationRuns": true,
 	"validateAutomation": true,
@@ -191,6 +191,20 @@ func (c *Conn) handle(in Inbound) {
 			return
 		}
 		r.ok(nil)
+	case in.Method == "resolveSessionConfig":
+		p, err := decodeParams[ahptypes.ResolveSessionConfigParams](in.Params)
+		if err != nil {
+			r.fail(err)
+			return
+		}
+		values := p.Config
+		if values == nil {
+			values = map[string]json.RawMessage{}
+		}
+		r.ok(ahptypes.ResolveSessionConfigResult{
+			Schema: ahptypes.SessionConfigSchema{Type: "object", Properties: map[string]ahptypes.SessionConfigPropertySchema{}},
+			Values: values,
+		})
 	case in.Method == "resourceList":
 		p, err := decodeParams[ahptypes.ResourceListParams](in.Params)
 		if err == nil {
