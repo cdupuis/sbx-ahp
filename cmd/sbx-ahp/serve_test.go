@@ -167,6 +167,17 @@ func TestServeFeatureCheck(t *testing.T) {
 	if !strings.Contains(stderr.String(), "sbx login") {
 		t.Fatalf("stderr:\n%s", stderr.String())
 	}
+
+	d = fakesbx.New(t)
+	socket = d.ServeUnix()
+	d.SetFeaturesStatus(http.StatusNotFound)
+	stderr.Reset()
+	if code := serve(context.Background(), serveArgs(socket, dir), testEnv(t), defaultFactory, &stderr); code != exitFeatures {
+		t.Fatalf("exit %d, want 3", code)
+	}
+	if !strings.Contains(stderr.String(), "does not serve its public API") || !strings.Contains(stderr.String(), "feature.public-api true") {
+		t.Fatalf("stderr:\n%s", stderr.String())
+	}
 }
 
 func TestServeInstanceLock(t *testing.T) {

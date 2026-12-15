@@ -1,18 +1,164 @@
 # sbx-ahp
 
 `sbx-ahp` serves the [Agent Host Protocol](https://github.com/microsoft/agent-host-protocol)
-(AHP) for the ACP agents in your local [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/).
-A remote AHP client can list the running sandboxes, chat with each one's agent,
-answer its permission prompts and questions, and open a shell in it.
+(AHP) for the ACP agents in your [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/),
+local and, optionally, cloud. A remote AHP client can list the sandboxes, chat
+with each one's agent, answer its permission prompts and questions, cancel a
+turn, and open a shell in the sandbox.
 
-It runs on the same machine as `sbx`, speaks AHP over WebSocket to clients, and
-speaks ACP to each sandbox's agent through the local `sandboxd` API.
+It runs on your machine, speaks AHP over WebSocket to clients, and speaks ACP
+to each sandbox's agent through the [Docker Sandboxes Go SDK](https://github.com/docker/sandbox-sdk).
+It never runs `sbx` and starts no process on your machine: every agent and
+shell runs inside its sandbox.
+
+> [!WARNING]
+> Whoever holds the token can drive every exposed agent and open a shell in
+> every exposed sandbox. Through either, they can read and write every file the
+> sandbox can reach, including the workspace it mounts from your machine, and
+> use the sandbox's credentials and network access. Treat the token like an SSH
+> key to those sandboxes. See [SECURITY.md](SECURITY.md).
 
 ## Install
 
 ```sh
 GOPRIVATE=github.com/cdupuis go install github.com/cdupuis/sbx-ahp/cmd/sbx-ahp@latest
 ```
+
+Building from a clone works too: `go build ./cmd/sbx-ahp`. sbx-ahp needs Go
+1.27 and runs on macOS and Linux.
+
+## Requirements
+
+- `sbx` signed in (`sbx login`).
+- The daemon's public API. sbx 0.56.0 serves it only after these settings:
+
+  ```sh
+  sbx settings set platform.allowExperimentalFeatures true
+  sbx settings set feature.public-api true
+  sbx daemon restart
+  ```
+
+  `sbx-ahp list` exits with status 3 and prints these commands when the API is off.
+- A running sandbox whose kits declare one ACP agent with
+  `com.docker.sandbox/acp@1`, for example Claude with the `claude-acp` mixin.
+
+## Use
+
+```sh
+sbx-ahp list          # which sandboxes sbx-ahp would expose, and why not
+sbx-ahp serve         # serve on ws://127.0.0.1:8765/ahp
+sbx-ahp token         # print the token, in another terminal
+```
+
+Connect an AHP client to `ws://127.0.0.1:8765/ahp` with the header
+`Authorization: Bearer <token>`. sbx-ahp accepts the token only in that header.
+Clients that send an `Origin` header, such as AgentHostClient on iOS, need it
+allowed with `--allow-origin`.
+
+Each exposed sandbox is one AHP agent. Its provider id is the sandbox id with
+its backend, such as `local:<id>` or `cloud:<id>`. Name a sandbox in a
+working directory or terminal `cwd` as `file:///sandboxes/<sandbox>/<path>`,
+where `<sandbox>` is that id or a unique sandbox name.
+
+`sbx-ahp token --rotate` replaces the token. The running gateway notices within
+two seconds and closes every connection.
+
+`sbx-ahp serve` with no subcommand runs `serve`. `sbx-ahp version` prints the
+version and the SDK and protocol versions it was built with.
+
+### Settings
+
+Every `serve` flag has an environment variable; the flag wins.
+
+| Flag | Variable | Default |
+|---|---|---|
+| `--listen HOST:PORT` | `SBX_AHP_LISTEN` | `127.0.0.1:8765` |
+| `--allow-remote` | `SBX_AHP_ALLOW_REMOTE` | off |
+| `--sandbox NAME_OR_ID` (repeatable) | `SBX_AHP_SANDBOXES` | all running sandboxes |
+| `--allow-origin ORIGIN` (repeatable) | `SBX_AHP_ALLOW_ORIGINS` | none |
+| `--token-file PATH` | `SBX_AHP_TOKEN_FILE` | `<config dir>/sbx-ahp/token` |
+| `--socket PATH` | `SBX_AHP_SOCKET` | the SDK default |
+| `--poll-interval DURATION` | `SBX_AHP_POLL_INTERVAL` | `2s` |
+| `--max-clients N` | `SBX_AHP_MAX_CLIENTS` | `8` |
+| `--max-sessions-per-sandbox N` | `SBX_AHP_MAX_SESSIONS_PER_SANDBOX` | `8` |
+| `--max-terminals-per-sandbox N` | `SBX_AHP_MAX_TERMINALS_PER_SANDBOX` | `4` |
+| `--log-level LEVEL` | `SBX_AHP_LOG_LEVEL` | `info` |
+| `--log-format FORMAT` | `SBX_AHP_LOG_FORMAT` | `text` |
+| `--local` | `SBX_AHP_LOCAL` | on |
+| `--cloud` | `SBX_AHP_CLOUD` | off |
+| `--cloud-username USERNAME` | `SBX_AHP_CLOUD_USERNAME` | |
+| `--cloud-pat-file PATH` | `SBX_AHP_CLOUD_PAT_FILE` | |
+| `--cloud-poll-interval DURATION` | `SBX_AHP_CLOUD_POLL_INTERVAL` | `10s` |
+| `--cloud-keepalive DURATION` | `SBX_AHP_CLOUD_KEEPALIVE` | `30m` |
+| `--cloud-idle-limit DURATION` | `SBX_AHP_CLOUD_IDLE_LIMIT` | `2h` |
+
+`<config dir>` is `~/Library/Application Support` on macOS and
+`$XDG_CONFIG_HOME` or `~/.config` on Linux. One `serve` runs per user: a second
+one exits with status 4.
+
+Exit statuses: 0 success, 1 internal error, 2 bad flags or an unsafe token
+file, 3 the daemon or cloud API is unreachable, unauthenticated or lacks a
+feature, 4 another `serve` is running, 5 the address cannot be bound.
+
+`--log-level debug` logs the last 16 KiB of an agent's standard error when it
+exits. Agents may echo prompts there, so debug logs can contain prompt text.
+
+## Cloud sandboxes
+
+`serve --cloud` adds your cloud sandboxes to the local ones; add
+`--local=false` to expose only cloud sandboxes, for example on a machine
+without `sbx`. Cloud access needs a Docker personal access token in a file
+that only you can read:
+
+```sh
+install -m 600 /dev/null ~/.config/sbx-ahp-pat   # then paste the token into it
+sbx-ahp serve --cloud --cloud-username <docker id> --cloud-pat-file ~/.config/sbx-ahp-pat
+```
+
+The token controls your whole cloud account; sbx-ahp never logs it.
+
+While a cloud sandbox has an open session or a running terminal, sbx-ahp renews
+its deadline to `--cloud-keepalive` from now, every third of that time. It
+stops renewing once no client has acted on the sandbox for
+`--cloud-idle-limit`. Renewal replaces the deadline, so a sandbox created with
+a longer timeout gets the keep-alive deadline once a session opens. A sandbox
+that times out is treated like one that stopped: its sessions and terminals
+end.
+
+## Reaching sbx-ahp from another machine
+
+sbx-ahp has no TLS and listens on loopback by default. Reach it through a
+tunnel that keeps the token encrypted on the network:
+
+- SSH: `ssh -L 8765:127.0.0.1:8765 <your machine>`, then connect to
+  `ws://127.0.0.1:8765/ahp` on the other machine.
+- Tailscale: `tailscale serve --bg 8765` serves it over HTTPS inside your
+  tailnet.
+- A reverse proxy that terminates TLS and forwards to `127.0.0.1:8765`.
+
+`--listen 0.0.0.0:8765 --allow-remote` binds every interface without TLS, which
+sends the token in clear text; sbx-ahp warns when it starts that way.
+
+## What sbx-ahp v1 does not do
+
+File access (`resource*` methods), changesets, automations, model selection,
+message queues, MCP server management, attachments, sessions that survive a
+restart, and sandboxes that declare more than one ACP agent. Agent questions
+are supported as forms; questions that ask the user to open a URL are refused.
+
+## Development
+
+```sh
+scripts/check.sh                                   # what CI runs
+go test -tags e2e -timeout 15m ./test/e2e/...      # against your real sbx
+```
+
+The end-to-end test creates a sandbox through the SDK, stages a scripted fake
+agent in it, runs `sbx-ahp serve`, and deletes the sandbox. It skips when
+another `sbx-ahp serve` is running. Set `SBX_AHP_E2E_KIT` to choose the
+sandbox's kit. Set `SBX_AHP_E2E_CLOUD_USERNAME` and `SBX_AHP_E2E_CLOUD_PAT_FILE`
+to run it against the cloud as well; its cloud sandbox deletes itself after 30
+minutes.
 
 ## License
 

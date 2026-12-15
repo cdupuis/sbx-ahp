@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -99,10 +100,14 @@ func checkFeatures(ctx context.Context, clients []sbx.Client, c config.Config, e
 		cancel()
 		local := client.Backend() == "local"
 		if err != nil {
-			if local {
+			switch {
+			case local && errors.Is(err, sbx.ErrAPINotServed):
+				fmt.Fprintf(stderr, "sbx-ahp: the local sandbox daemon at %s does not serve its public API, which sbx-ahp needs.\n", socketDisplay(c.Socket, env))
+				printPublicAPISettings(stderr)
+			case local:
 				fmt.Fprintf(stderr, "sbx-ahp: cannot read the features of the local sandbox daemon at %s: %v\n", socketDisplay(c.Socket, env), err)
 				fmt.Fprintln(stderr, "Is sbx running and signed in? Run `sbx login`, then start sbx-ahp again.")
-			} else {
+			default:
 				fmt.Fprintf(stderr, "sbx-ahp: cannot read the features of Docker Sandboxes cloud: %v\n", err)
 				fmt.Fprintf(stderr, "Check --cloud-username and the personal access token in %s, then start sbx-ahp again.\n", c.CloudPATFile)
 			}
@@ -121,10 +126,7 @@ func checkFeatures(ctx context.Context, clients []sbx.Client, c config.Config, e
 				if action == "process.interact" {
 					fmt.Fprintln(stderr, "It carries the agent's stdin and stdout and every terminal.")
 				}
-				fmt.Fprintln(stderr, "sbx-ahp was built and tested against sbx v0.56.0 with its public API enabled:")
-				fmt.Fprintln(stderr, "  sbx settings set platform.allowExperimentalFeatures true")
-				fmt.Fprintln(stderr, "  sbx settings set feature.public-api true")
-				fmt.Fprintln(stderr, "  sbx daemon restart")
+				printPublicAPISettings(stderr)
 			} else {
 				fmt.Fprintf(stderr, "sbx-ahp: Docker Sandboxes cloud does not serve %s, which sbx-ahp needs.\n", action)
 			}
@@ -132,6 +134,13 @@ func checkFeatures(ctx context.Context, clients []sbx.Client, c config.Config, e
 		}
 	}
 	return exitOK
+}
+
+func printPublicAPISettings(w io.Writer) {
+	fmt.Fprintln(w, "sbx-ahp was built and tested against sbx v0.56.0 with its public API enabled:")
+	fmt.Fprintln(w, "  sbx settings set platform.allowExperimentalFeatures true")
+	fmt.Fprintln(w, "  sbx settings set feature.public-api true")
+	fmt.Fprintln(w, "  sbx daemon restart")
 }
 
 // killOrphans stops the tagged processes a previous instance left in every

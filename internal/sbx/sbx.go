@@ -85,3 +85,7 @@ var (
 	ErrSandboxNotRunning = errors.New("sandbox is not running")
 	ErrOutputLost        = errors.New("process output was lost")
 )
+
+// ErrAPINotServed means the deployment answered 404 for its features: the
+// local daemon's public API is turned off.
+var ErrAPINotServed = errors.New("the public API is not served")

@@ -97,6 +97,10 @@ func mapErr(err error) error {
 
 func (s *sdkClient) Features(ctx context.Context) (map[string]bool, error) {
 	f, err := s.c.Features.Get(ctx)
+	var apiErr *sandbox.Error
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("%w: %w", ErrAPINotServed, err)
+	}
 	if err != nil {
 		return nil, err
 	}
