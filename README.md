@@ -56,8 +56,10 @@ Code, send the token as `?tkn=<token>`, which sbx-ahp accepts only with
 `--allow-query-token`. Clients that send an `Origin` header, such as VS Code and
 AgentHostClient on iOS, need it allowed with `--allow-origin`.
 
-A session's working directory names a sandbox path. A client that sends a
-folder on its own machine instead gets the sandbox's default directory.
+A session's working directory names a sandbox path. sbx-ahp lists folders
+(read-only) under `file:///sandboxes/`, its `defaultDirectory`, so clients such
+as VS Code can pick a workspace inside a sandbox. A client that sends a folder
+on its own machine instead gets the sandbox's default directory.
 
 Each exposed sandbox is one AHP agent. Its provider id is the sandbox id with
 its backend, such as `local:<id>` or `cloud:<id>`. Name a sandbox in a
@@ -128,8 +130,8 @@ Add the host to your user `settings.json`:
 ```
 
 Open the Agents window (`code-insiders --agents`, or **Chat: Open Agents
-Window**), select **New**, choose the `sbx` host, and pick a sandbox's agent in
-the agent picker. Editor windows read `chat.workspaceRemoteAgentHosts` instead
+Window**), select **New**, choose the `sbx` host, pick a sandbox's agent in the
+agent picker, and use **Choose Workspace** to pick a folder in that sandbox. Editor windows read `chat.workspaceRemoteAgentHosts` instead
 (Insiders 1.145 or later); add the same entry there to use sbx-ahp from an
 editor window. After `sbx-ahp token --rotate`, update `connectionToken` and
 reload the window.
@@ -175,7 +177,8 @@ sends the token in clear text; sbx-ahp warns when it starts that way.
 
 ## What sbx-ahp v1 does not do
 
-File access (`resource*` methods), changesets, automations, model selection,
+Reading or writing files (every `resource*` method except listing folders and
+resolving paths), changesets, automations, model selection,
 message queues, MCP server management, attachments, sessions that survive a
 restart, and sandboxes that declare more than one ACP agent. Agent questions
 are supported as forms; questions that ask the user to open a URL are refused.

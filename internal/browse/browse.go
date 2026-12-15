@@ -1,0 +1,145 @@
+// Package browse lists folders inside sandboxes, read-only, so a client can
+// pick a working directory. It reads no file contents.
+package browse
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/cdupuis/sbx-ahp/internal/catalog"
+	"github.com/cdupuis/sbx-ahp/internal/host"
+	"github.com/cdupuis/sbx-ahp/internal/sbx"
+)
+
+const (
+	execTimeout = 20 * time.Second
+	maxOutput   = 1 << 20
+	maxEntries  = 2000
+	maxName     = 255
+	codeMissing = 3
+	codeDenied  = 4
+)
+
+// listScript prints "d" or "f", NUL, the name, NUL for each entry of $1.
+const listScript = `cd -- "$1" 2>/dev/null || { [ -e "$1" ] && exit 4; exit 3; }
+for f in .* *; do
+  case "$f" in .|..) continue ;; esac
+  [ -e "$f" ] || [ -L "$f" ] || continue
+  if [ -d "$f" ]; then printf 'd\000%s\000' "$f"; else printf 'f\000%s\000' "$f"; fi
+done
+`
+
+// resolveScript prints d, f or l for $1, following links unless $2 is "nofollow".
+const resolveScript = `if [ "$2" = nofollow ] && [ -L "$1" ]; then echo l
+elif [ -d "$1" ]; then echo d
+elif [ -e "$1" ]; then echo f
+else exit 3; fi
+`
+
+// Browser implements host.Browser over the SDK.
+type Browser struct {
+	Clients map[string]sbx.Client // by backend
+}
+
+func cleanPath(p string) (string, error) {
+	if p == "" {
+		p = "/"
+	}
+	if !strings.HasPrefix(p, "/") || path.Clean(p) != p || strings.ContainsRune(p, 0) {
+		return "", fmt.Errorf("%w: %q is not a clean absolute path", host.ErrResourceInvalid, p)
+	}
+	return p, nil
+}
+
+func (b *Browser) exec(ctx context.Context, id catalog.SandboxID, argv []string) ([]byte, error) {
+	client := b.Clients[id.Backend()]
+	if client == nil {
+		return nil, host.ErrResourceNotFound
+	}
+	ctx, cancel := context.WithTimeout(ctx, execTimeout)
+	defer cancel()
+	out, code, incomplete, err := client.Exec(ctx, id.Raw(), argv)
+	switch {
+	case err != nil:
+		return nil, err
+	case code == codeMissing:
+		return nil, host.ErrResourceNotFound
+	case code == codeDenied:
+		return nil, host.ErrResourceDenied
+	case code != 0:
+		return nil, fmt.Errorf("the listing exited with %d", code)
+	case incomplete || len(out) > maxOutput:
+		return nil, errors.New("the folder is too large to list")
+	}
+	return out, nil
+}
+
+// List implements host.Browser.
+func (b *Browser) List(ctx context.Context, id catalog.SandboxID, dir string) ([]host.DirEntry, error) {
+	dir, err := cleanPath(dir)
+	if err != nil {
+		return nil, err
+	}
+	out, err := b.exec(ctx, id, []string{"sh", "-c", listScript, "sh", dir})
+	if err != nil {
+		return nil, err
+	}
+	return parseList(out), nil
+}
+
+// parseList reads kind, NUL, name, NUL records and keeps the valid ones.
+func parseList(out []byte) []host.DirEntry {
+	var entries []host.DirEntry
+	for len(out) > 0 && len(entries) < maxEntries {
+		kind, rest, ok := bytes.Cut(out, []byte{0})
+		if !ok {
+			break
+		}
+		name, rest, ok := bytes.Cut(rest, []byte{0})
+		if !ok {
+			break
+		}
+		out = rest
+		if len(name) == 0 || len(name) > maxName || !utf8.Valid(name) || bytes.ContainsAny(name, "/\n\r") {
+			continue
+		}
+		switch string(kind) {
+		case "d":
+			entries = append(entries, host.DirEntry{Name: string(name), Directory: true})
+		case "f":
+			entries = append(entries, host.DirEntry{Name: string(name)})
+		}
+	}
+	return entries
+}
+
+// Resolve implements host.Browser.
+func (b *Browser) Resolve(ctx context.Context, id catalog.SandboxID, p string, follow bool) (string, error) {
+	p, err := cleanPath(p)
+	if err != nil {
+		return "", err
+	}
+	mode := "follow"
+	if !follow {
+		mode = "nofollow"
+	}
+	out, err := b.exec(ctx, id, []string{"sh", "-c", resolveScript, "sh", p, mode})
+	if err != nil {
+		return "", err
+	}
+	switch strings.TrimSpace(string(out)) {
+	case "d":
+		return "directory", nil
+	case "f":
+		return "file", nil
+	case "l":
+		return "symlink", nil
+	}
+	return "", errors.New("unexpected answer from the sandbox")
+}

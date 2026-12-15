@@ -904,3 +904,93 @@ func (c *gwClient) terminalState(uri string) *ahptypes.TerminalState {
 	}
 	return &res.Snapshot.State
 }
+
+func TestGatewayWorkspaceBrowsing(t *testing.T) {
+	g := newGateway(t, "a")
+	g.d.Exec = func(sb *fakesbx.Sandbox, argv []string) fakesbx.ExecResult {
+		if len(argv) < 5 || argv[0] != "sh" {
+			return fakesbx.ExecResult{ExitCode: 127}
+		}
+		switch {
+		case strings.Contains(argv[2], "kit.yaml"):
+			return fakesbx.ExecResult{Stdout: fakesbx.DiscoveryOutput(sb)}
+		case strings.Contains(argv[2], "printf 'd"):
+			if argv[4] != "/work/a" {
+				return fakesbx.ExecResult{ExitCode: 3}
+			}
+			return fakesbx.ExecResult{Stdout: []byte("d\x00src\x00f\x00README.md\x00")}
+		default:
+			if argv[4] == "/work/a/src" {
+				return fakesbx.ExecResult{Stdout: []byte("d\n")}
+			}
+			return fakesbx.ExecResult{ExitCode: 3}
+		}
+	}
+	tr, err := ahpws.Connect(context.Background(), g.url, ahpws.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + g.tok}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl, err := ahp.Connect(context.Background(), tr, ahp.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Shutdown(context.Background())
+	init, err := cl.Initialize(context.Background(), "browse", []string{ahptypes.ProtocolVersion}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if init.DefaultDirectory == nil || *init.DefaultDirectory != "file:///sandboxes/" {
+		t.Fatalf("defaultDirectory %v", init.DefaultDirectory)
+	}
+	ctx := context.Background()
+	list := func(uri string) ([]ahptypes.DirectoryEntry, error) {
+		res, err := cl.ResourceList(ctx, ahptypes.ResourceListParams{Uri: uri})
+		if err != nil {
+			return nil, err
+		}
+		return res.Entries, nil
+	}
+	root, err := list("file:///sandboxes/")
+	if err != nil || len(root) != 1 || root[0].Name != "a" || root[0].Type != "directory" {
+		t.Fatalf("root %+v %v", root, err)
+	}
+	entries, err := list("file:///sandboxes/a/work/a")
+	if err != nil || len(entries) != 2 || entries[0].Name != "src" || entries[0].Type != "directory" {
+		t.Fatalf("folder %+v %v", entries, err)
+	}
+	if _, err := list("file:///sandboxes/a/missing"); err == nil || !strings.Contains(err.Error(), "-32008") {
+		t.Fatalf("missing folder: %v", err)
+	}
+	if _, err := list("file:///Users/someone"); err == nil {
+		t.Fatal("listed a host path")
+	}
+	res, err := cl.ResourceResolve(ctx, ahptypes.ResourceResolveParams{Uri: "file:///sandboxes/a/work/a/src"})
+	if err != nil || res.Type != ahptypes.ResourceTypeDirectory {
+		t.Fatalf("resolve %+v %v", res, err)
+	}
+	if _, err := cl.ResourceRead(ctx, ahptypes.ResourceReadParams{Uri: "file:///sandboxes/a/work/a/README.md"}); err == nil || !strings.Contains(err.Error(), "-32009") {
+		t.Fatalf("resourceRead: %v", err)
+	}
+
+	c := g.client("browse-session")
+	id := newUUID()
+	if err := c.Request(ctx, "createSession", ahptypes.CreateSessionParams{
+		Channel: "ahp-session:/" + id, WorkingDirectories: []string{"file:///sandboxes/a/work/a/src"},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(gwWait)
+	for {
+		started := g.d.Started()
+		if len(started) > 0 && started[len(started)-1].Argv[0] == "claude-agent-acp" {
+			if wd := started[len(started)-1].WorkingDir; wd != "/work/a/src" {
+				t.Fatalf("agent started in %q", wd)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("agent never started")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/cdupuis/sbx-ahp/internal/browse"
 	"github.com/cdupuis/sbx-ahp/internal/catalog"
 	"github.com/cdupuis/sbx-ahp/internal/config"
 	"github.com/cdupuis/sbx-ahp/internal/host"
@@ -101,6 +102,7 @@ func serve(ctx context.Context, args []string, env config.Env, factory clientFac
 		MaxTerminalsPerSandbox: c.MaxTerminalsPerSandbox,
 		Launcher:               launcher,
 		Terminals:              terminals,
+		Browser:                &browse.Browser{Clients: byBackend},
 	})
 	launcher.Host = h
 	terminals.Host = h

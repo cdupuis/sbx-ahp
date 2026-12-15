@@ -44,6 +44,7 @@ type Options struct {
 	MaxTerminalsPerSandbox int
 	Launcher               Launcher
 	Terminals              TerminalStarter
+	Browser                Browser
 	ReplayMaxEnvelopes     int // 0 keeps the default of 10,000
 }
 

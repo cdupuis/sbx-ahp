@@ -44,7 +44,11 @@ sbx-ahp is a new path out of the sandbox, so:
    session's channels; a message that names another ACP session id is dropped,
    and a permission request or question with one is refused. Limits count per
    sandbox or narrower.
-4. Every byte from a sandbox is bounded: ACP lines (10 MiB), stored chat
+4. Folder listing (`resourceList`, `resourceResolve`) is read-only, reaches
+   only `file:///sandboxes/`, passes the path to a fixed script as an
+   argument, and keeps at most 2,000 valid entry names from at most 1 MiB of
+   output. Every other `resource*` method is refused.
+5. Every byte from a sandbox is bounded: ACP lines (10 MiB), stored chat
    content (1 MiB per turn, 3 MiB per chat), tool results and unconfirmed tool
    input (16 KiB), pending permission requests and questions (8 per session),
    options (8 per permission request, 64 per question), questions (16 per

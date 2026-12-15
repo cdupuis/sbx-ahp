@@ -95,8 +95,8 @@ var unsupportedMethods = map[string]bool{
 }
 
 var fileMethods = map[string]bool{
-	"resourceRead": true, "resourceWrite": true, "resourceList": true, "resourceCopy": true,
-	"resourceDelete": true, "resourceMove": true, "resourceResolve": true, "resourceMkdir": true,
+	"resourceRead": true, "resourceWrite": true, "resourceCopy": true,
+	"resourceDelete": true, "resourceMove": true, "resourceMkdir": true,
 	"resourceRequest": true, "createResourceWatch": true,
 }
 
@@ -177,6 +177,22 @@ func (c *Conn) handle(in Inbound) {
 			return
 		}
 		r.ok(nil)
+	case in.Method == "resourceList":
+		p, err := decodeParams[ahptypes.ResourceListParams](in.Params)
+		if err == nil {
+			err = h.resourceList(r, p)
+		}
+		if err != nil {
+			r.fail(err)
+		}
+	case in.Method == "resourceResolve":
+		p, err := decodeParams[ahptypes.ResourceResolveParams](in.Params)
+		if err == nil {
+			err = h.resourceResolve(r, p)
+		}
+		if err != nil {
+			r.fail(err)
+		}
 	case in.Method == "dispatchAction" || in.Method == "unsubscribe":
 		r.fail(&rpcErr{code: ahptypes.ErrorCodeInvalidRequest, message: in.Method + " is a notification"})
 	case fileMethods[in.Method]:
@@ -233,12 +249,18 @@ func (c *Conn) initialize(r *request, in Inbound) {
 		}
 	}
 	v := h.opts.Version
+	var defaultDir *string
+	if h.opts.Browser != nil {
+		root := sandboxesRoot
+		defaultDir = &root
+	}
 	r.ok(struct {
-		ProtocolVersion string                   `json:"protocolVersion"`
-		ServerSeq       int64                    `json:"serverSeq"`
-		ServerInfo      *ahptypes.Implementation `json:"serverInfo"`
-		Snapshots       []snapshot               `json:"snapshots"`
-	}{version, h.serverSeq, &ahptypes.Implementation{Name: "sbx-ahp", Version: &v}, snapshots})
+		ProtocolVersion  string                   `json:"protocolVersion"`
+		ServerSeq        int64                    `json:"serverSeq"`
+		ServerInfo       *ahptypes.Implementation `json:"serverInfo"`
+		Snapshots        []snapshot               `json:"snapshots"`
+		DefaultDirectory *string                  `json:"defaultDirectory,omitempty"`
+	}{version, h.serverSeq, &ahptypes.Implementation{Name: "sbx-ahp", Version: &v}, snapshots, defaultDir})
 }
 
 // becomeReady finishes the handshake. initialize restarts the client's
