@@ -86,6 +86,10 @@ var (
 	ErrOutputLost        = errors.New("process output was lost")
 )
 
+// ErrNoLongRunningProcesses means the sandbox's backend, such as Docker
+// Next, cannot keep a process running past the request that starts it.
+var ErrNoLongRunningProcesses = errors.New("the sandbox's backend cannot keep a process running")
+
 // ErrAPINotServed means the deployment answered 404 for its features: the
 // local daemon's public API is turned off.
 var ErrAPINotServed = errors.New("the public API is not served")

@@ -71,6 +71,8 @@ type Sandbox struct {
 	Kits       map[string][]byte // stem -> descriptor
 	WorkingDir string
 	Renewals   []int
+	// NoProcesses refuses process starts as Docker Next does.
+	NoProcesses bool
 }
 
 // Started records a process start request.
@@ -540,8 +542,14 @@ func (d *Daemon) serveStart(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	d.mu.Lock()
-	if _, ok := d.runningSandbox(w, id); !ok {
+	sb, ok := d.runningSandbox(w, id)
+	if !ok {
 		d.mu.Unlock()
+		return
+	}
+	if sb.NoProcesses {
+		d.mu.Unlock()
+		writeError(w, http.StatusNotImplemented, "unimplemented", "", "The sandbox's backend cannot start a process that outlives the request.")
 		return
 	}
 	d.nextPID++

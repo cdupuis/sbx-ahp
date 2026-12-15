@@ -1022,7 +1022,13 @@ func TestGatewayPromptBeforeReady(t *testing.T) {
 	if _, _, err := c.Subscribe(context.Background(), s.chat); err != nil {
 		t.Fatal(err)
 	}
+	if _, _, err := c.Subscribe(context.Background(), s.uri); err != nil {
+		t.Fatal(err)
+	}
 	c.dispatch(s.uri, &ahptypes.SessionConfigChangedAction{Type: ahptypes.ActionTypeSessionConfigChanged, Config: map[string]json.RawMessage{}})
+	if env := c.action(s.uri, ahptypes.ActionTypeSessionConfigChanged); env.RejectionReason != nil {
+		t.Fatalf("session/configChanged refused: %s", *env.RejectionReason)
+	}
 	env := c.finish(s, c.prompt(s, "echo early"))
 	if env.RejectionReason != nil || envType(env) != ahptypes.ActionTypeChatTurnComplete {
 		t.Fatalf("early prompt: %s %v", envType(env), env.RejectionReason)
@@ -1043,5 +1049,23 @@ func TestGatewayPromptBeforeReady(t *testing.T) {
 	env = c.finish(f, c.prompt(f, "echo never"))
 	if errorTypeOf(env) != "agentInitializeFailed" {
 		t.Fatalf("queued turn of a failed session: %s %s %v", envType(env), errorTypeOf(env), env.RejectionReason)
+	}
+}
+
+func TestGatewayBackendWithoutProcesses(t *testing.T) {
+	g := newGateway(t)
+	g.d.AddSandbox(fakesbx.Sandbox{ID: "dn", Name: "dn", Kits: claudeKits(t), NoProcesses: true})
+	c := g.client("docker-next")
+	c.next(func(ev ahp.ClientEvent) bool {
+		a, ok := ev.Event.(ahp.SubscriptionEventAction)
+		_, agents := a.Envelope.Action.Value.(*ahptypes.RootAgentsChangedAction)
+		return ok && agents
+	})
+	s, lifecycle := c.session("")
+	if lifecycle != ahptypes.SessionLifecycleFailed {
+		t.Fatalf("lifecycle %s", lifecycle)
+	}
+	if e := c.sessionState(s).CreationError; e == nil || !strings.Contains(e.Message, "cannot keep a process running") {
+		t.Fatalf("creation error %+v", e)
 	}
 }

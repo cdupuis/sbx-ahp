@@ -172,6 +172,13 @@ func (a *agent) launch() bool {
 		Argv: a.start.Launch.Argv, Env: a.start.Launch.Env, WorkingDir: a.start.Cwd, Label: "sbx-ahp acp " + id,
 	})
 	cancel()
+	if errors.Is(err, sbx.ErrNoLongRunningProcesses) {
+		a.log.Warn("Could not start the agent: the sandbox's backend cannot keep a process running", "error", err)
+		a.host().SessionFailed(a.uri, "agentStartFailed",
+			"this sandbox runs on a backend, such as Docker Next, that cannot keep a process running, so sbx-ahp cannot start its agent; use a microVM or cloud sandbox")
+		close(a.exited)
+		return false
+	}
 	if err != nil {
 		a.log.Warn("Could not start the agent", "error", err)
 		a.host().SessionFailed(a.uri, "agentStartFailed", "could not start the agent: "+err.Error())

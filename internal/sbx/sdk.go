@@ -178,6 +178,9 @@ func (s *sdkClient) Start(ctx context.Context, id string, spec ProcessSpec) (Pro
 		opts = append(opts, sandbox.WithPTY(sandbox.ProcessTerminalSize{Rows: spec.PTY.Rows, Cols: spec.PTY.Cols}))
 	}
 	p, err := cmd.Start(ctx, opts...)
+	if errors.Is(err, sandbox.ErrUnimplemented) {
+		return nil, fmt.Errorf("%w: %w", ErrNoLongRunningProcesses, err)
+	}
 	if err != nil {
 		return nil, mapErr(err)
 	}

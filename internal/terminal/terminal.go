@@ -57,6 +57,9 @@ func (s *Starter) StartTerminal(ctx context.Context, start host.TerminalStart) (
 		Argv: []string{"sh", "-c", shellScript}, WorkingDir: start.WorkingDir,
 		PTY: &sbx.TermSize{Rows: start.Rows, Cols: start.Cols}, Label: "sbx-ahp terminal " + id,
 	})
+	if errors.Is(err, sbx.ErrNoLongRunningProcesses) {
+		return nil, errors.New("this sandbox runs on a backend, such as Docker Next, that cannot keep a process running")
+	}
 	if err != nil {
 		return nil, err
 	}

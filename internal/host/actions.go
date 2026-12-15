@@ -77,6 +77,8 @@ var actionPolicies = map[ahptypes.ActionType]actionPolicy{
 	ahptypes.ActionTypeTerminalResized:            policyEffect,
 	ahptypes.ActionTypeChatInputAnswerChanged:     policyStateOnly,
 	ahptypes.ActionTypeRootConfigChanged:          policyStateOnly,
+	ahptypes.ActionTypeSessionConfigChanged:       policyStateOnly,
+	ahptypes.ActionTypeChatConfigChanged:          policyStateOnly,
 	ahptypes.ActionTypeSessionTitleChanged:        policyStateOnly,
 	ahptypes.ActionTypeSessionActiveClientSet:     policyStateOnly,
 	ahptypes.ActionTypeSessionActiveClientRemoved: policyStateOnly,
