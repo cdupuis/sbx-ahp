@@ -24,7 +24,14 @@ func CloudTag(installationID string) string { return "sbx-ahp-" + installationID
 // NewLocal returns the local daemon's sandboxes. An empty socket uses the
 // SDK default.
 func NewLocal(socket string) (Client, error) {
-	var opts []sandbox.LocalOption
+	return newLocal(socket, nil)
+}
+
+func NewRunningOnlyLocal(socket string) (Client, error) {
+	return newLocal(socket, []sandbox.LocalOption{sandbox.WithRunningOnlyProcesses()})
+}
+
+func newLocal(socket string, opts []sandbox.LocalOption) (Client, error) {
 	if socket != "" {
 		opts = append(opts, sandbox.WithSocketPath(socket))
 	}

@@ -120,10 +120,17 @@ Every `serve` flag has an environment variable; the flag wins.
 | `--tls-key PATH` | `SBX_AHP_TLS_KEY` | |
 | `--wake-local` | `SBX_AHP_WAKE_LOCAL` | on |
 | `--wake-cloud` | `SBX_AHP_WAKE_CLOUD` | off |
+| `--running-only` | `SBX_AHP_RUNNING_ONLY` | off |
 
 `<config dir>` is `~/Library/Application Support` on macOS and
 `$XDG_CONFIG_HOME` or `~/.config` on Linux. One `serve` runs per user: a second
 one exits with status 4.
+
+Use `--running-only` with a local daemon that serves the running-only process
+API. Discovery and chat refuse stopped sandboxes, including when a sandbox
+stops between discovery and the request. The gateway exits if the daemon
+lacks this API. In this mode, provider IDs carry the `runningonly` prefix so
+clients can require the running-only policy when selecting a provider.
 
 Exit statuses: 0 success, 1 internal error, 2 bad flags or an unsafe token
 file, 3 the daemon or cloud API is unreachable, unauthenticated or lacks a

@@ -32,18 +32,23 @@ var requiredActions = []string{
 // clientFactory builds the backends; tests replace the cloud constructor to
 // reach a fake API.
 type clientFactory struct {
-	newLocal func(socket string) (sbx.Client, error)
-	newCloud func(cfg sbx.CloudConfig) (sbx.Client, error)
+	newLocal            func(socket string) (sbx.Client, error)
+	newRunningOnlyLocal func(socket string) (sbx.Client, error)
+	newCloud            func(cfg sbx.CloudConfig) (sbx.Client, error)
 }
 
-var defaultFactory = clientFactory{newLocal: sbx.NewLocal, newCloud: sbx.NewCloud}
+var defaultFactory = clientFactory{newLocal: sbx.NewLocal, newRunningOnlyLocal: sbx.NewRunningOnlyLocal, newCloud: sbx.NewCloud}
 
 // backends builds the configured clients. It returns an exit code when it
 // fails.
 func (f clientFactory) backends(c config.Config, env config.Env, stderr io.Writer) ([]sbx.Client, int) {
 	var clients []sbx.Client
 	if c.Local {
-		local, err := f.newLocal(c.Socket)
+		newLocal := f.newLocal
+		if c.RunningOnly {
+			newLocal = f.newRunningOnlyLocal
+		}
+		local, err := newLocal(c.Socket)
 		if err != nil {
 			fmt.Fprintf(stderr, "sbx-ahp: cannot reach the local sandbox daemon at %s: %v\n", socketDisplay(c.Socket, env), err)
 			return nil, exitFeatures
@@ -102,6 +107,8 @@ func checkFeatures(ctx context.Context, clients []sbx.Client, c config.Config, e
 		local := client.Backend() == "local"
 		if err != nil {
 			switch {
+			case c.RunningOnly && errors.Is(err, sbx.ErrAPINotServed):
+				fmt.Fprintf(stderr, "sbx-ahp: the local sandbox daemon at %s does not serve the running-only process API.\n", socketDisplay(c.Socket, env))
 			case local && errors.Is(err, sbx.ErrAPINotServed):
 				fmt.Fprintf(stderr, "sbx-ahp: the local sandbox daemon at %s does not serve its public API, which sbx-ahp needs.\n", socketDisplay(c.Socket, env))
 				printPublicAPISettings(stderr)

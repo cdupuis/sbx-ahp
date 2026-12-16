@@ -111,6 +111,7 @@ func serve(ctx context.Context, args []string, env config.Env, factory clientFac
 	h = host.New(host.Options{
 		Logger:                 log,
 		Version:                readBuild().version,
+		RunningOnly:            c.RunningOnly,
 		MaxSessionsPerSandbox:  c.MaxSessionsPerSandbox,
 		MaxTerminalsPerSandbox: c.MaxTerminalsPerSandbox,
 		Launcher:               launcher,

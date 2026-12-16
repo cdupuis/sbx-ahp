@@ -60,6 +60,7 @@ type Config struct {
 	CloudKeepalive    time.Duration
 	CloudIdleLimit    time.Duration
 	WakeLocal         bool
+	RunningOnly       bool
 	WakeCloud         bool
 	TLSCert           string
 	TLSKey            string
@@ -312,6 +313,7 @@ func parse(name string, fields fieldSet, args []string, env Env, usage io.Writer
 	p.str(fTLS, "tls-cert", "SBX_AHP_TLS_CERT", "serve wss:// with the PEM certificate chain in `PATH` (needs --tls-key)")
 	p.str(fTLS, "tls-key", "SBX_AHP_TLS_KEY", "`PATH` of the PEM private key for --tls-cert; only you may read it")
 	p.boolean(fWake, "wake-local", "SBX_AHP_WAKE_LOCAL", "offer stopped local sandboxes whose kits name an ACP agent, and start them on first use", true)
+	p.boolean(fWake, "running-only", "SBX_AHP_RUNNING_ONLY", "require a daemon that never starts a sandbox for a process request", false)
 	p.boolean(fWake, "wake-cloud", "SBX_AHP_WAKE_CLOUD", "offer stopped cloud sandboxes whose kits name an ACP agent, and start them on first use", false)
 	if p.has(fRotate) {
 		p.bools["rotate"] = p.fs.Bool("rotate", false, "replace the token before printing it")
@@ -439,11 +441,20 @@ func parse(name string, fields fieldSet, args []string, env Env, usage io.Writer
 		return Config{}, errors.New("--tls-cert and --tls-key go together")
 	}
 	if p.has(fWake) {
+		if c.RunningOnly, err = p.boolValue("running-only", false); err != nil {
+			return Config{}, err
+		}
 		if c.WakeLocal, err = p.boolValue("wake-local", true); err != nil {
 			return Config{}, err
 		}
 		if c.WakeCloud, err = p.boolValue("wake-cloud", false); err != nil {
 			return Config{}, err
+		}
+		if c.RunningOnly {
+			if c.Cloud {
+				return Config{}, errors.New("--running-only requires the local sandbox daemon")
+			}
+			c.WakeLocal = false
 		}
 	}
 	if err := p.duration("cloud-poll-interval", &c.CloudPollInterval, MinCloudPollInterval); err != nil {

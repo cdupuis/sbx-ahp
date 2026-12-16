@@ -198,7 +198,7 @@ func (h *Host) setSandboxes(list []catalog.Sandbox) {
 	})
 	agents := make([]ahptypes.AgentInfo, 0, len(h.exposed))
 	for _, sb := range h.exposed {
-		agents = append(agents, agentInfo(sb))
+		agents = append(agents, agentInfo(sb, h.providerID(sb.ID)))
 	}
 	if string(mustJSON(agents)) == string(mustJSON(h.root.Agents)) {
 		return
@@ -211,8 +211,8 @@ func (h *Host) setSandboxes(list []catalog.Sandbox) {
 // providerID is a sandbox's AHP provider id: its backend-qualified id with
 // only lowercase letters and digits kept. Clients such as VS Code build URI
 // schemes from provider ids and split them at the last "-".
-func providerID(id catalog.SandboxID) string {
-	return strings.Map(func(r rune) rune {
+func (h *Host) providerID(id catalog.SandboxID) string {
+	provider := strings.Map(func(r rune) rune {
 		switch {
 		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
 			return r
@@ -221,9 +221,14 @@ func providerID(id catalog.SandboxID) string {
 		}
 		return -1
 	}, string(id))
+	// A stale client can only launch with this ID on a running-only gateway.
+	if h.opts.RunningOnly {
+		return "runningonly" + provider
+	}
+	return provider
 }
 
-func agentInfo(sb *catalog.Sandbox) ahptypes.AgentInfo {
+func agentInfo(sb *catalog.Sandbox, provider string) ahptypes.AgentInfo {
 	var short, kit string
 	var asleep bool
 	switch a := sb.Agent.(type) {
@@ -242,13 +247,13 @@ func agentInfo(sb *catalog.Sandbox) ahptypes.AgentInfo {
 		name += " (stopped)"
 	}
 	return ahptypes.AgentInfo{
-		Provider:    providerID(sb.ID),
+		Provider:    provider,
 		DisplayName: name,
 		Description: "Sandbox " + sb.Name + ", kit " + kit,
 		// Clients such as VS Code send no prompt without a model to select.
 		// The one model stands for the agent's own configured model; sbx-ahp
 		// ignores the selection.
-		Models: []ahptypes.SessionModelInfo{{Id: "default", Provider: providerID(sb.ID), Name: "Agent default"}},
+		Models: []ahptypes.SessionModelInfo{{Id: "default", Provider: provider, Name: "Agent default"}},
 	}
 }
 
@@ -337,7 +342,10 @@ func (h *Host) createSession(r *request, p ahptypes.CreateSessionParams) *rpcErr
 		sb = h.exposed[0]
 	} else {
 		for _, e := range h.exposed {
-			if providerID(e.ID) == *p.Provider || string(e.ID) == *p.Provider {
+			if h.providerID(e.ID) == *p.Provider || string(e.ID) == *p.Provider {
+				if sb != nil {
+					return invalidParams("provider %s matches more than one sandbox", *p.Provider)
+				}
 				sb = e
 			}
 		}
@@ -354,7 +362,7 @@ func (h *Host) createSession(r *request, p ahptypes.CreateSessionParams) *rpcErr
 	cwd := launch.DefaultCwd
 	wd := sandboxURI(sb.ID, launch.DefaultCwd)
 	if !isReady {
-		if h.opts.Waker == nil {
+		if h.opts.RunningOnly || h.opts.Waker == nil {
 			return &rpcErr{code: ahptypes.ErrorCodeProviderNotFound, message: "sandbox " + sb.Name + " is stopped"}
 		}
 		cwd, wd = "", sandboxURI(sb.ID, "/")
@@ -380,7 +388,7 @@ func (h *Host) createSession(r *request, p ahptypes.CreateSessionParams) *rpcErr
 		uri: p.Channel, chatURI: chatURI, sandbox: sb.ID, sandboxName: sb.Name, createdAt: now, phase: PhaseCreating,
 	}
 	s.session = &ahptypes.SessionState{
-		Provider:           providerID(sb.ID),
+		Provider:           h.providerID(sb.ID),
 		Title:              title,
 		Status:             ahptypes.SessionStatusIdle,
 		Lifecycle:          ahptypes.SessionLifecycleCreating,
@@ -389,7 +397,7 @@ func (h *Host) createSession(r *request, p ahptypes.CreateSessionParams) *rpcErr
 		Chats:              []ahptypes.ChatSummary{{Resource: chatURI, Title: title, Status: ahptypes.SessionStatusIdle, ModifiedAt: now}},
 		DefaultChat:        &chatURI,
 	}
-	provider := providerID(sb.ID)
+	provider := h.providerID(sb.ID)
 	s.chat = &ahptypes.ChatState{
 		Resource: chatURI, Title: title, Status: ahptypes.SessionStatusIdle, ModifiedAt: now,
 		Provider: &provider, Turns: []ahptypes.Turn{},

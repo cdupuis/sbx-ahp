@@ -40,6 +40,7 @@ type Options struct {
 	Logger                 *slog.Logger
 	Now                    func() time.Time
 	Version                string // serverInfo.version
+	RunningOnly            bool
 	MaxSessionsPerSandbox  int
 	MaxTerminalsPerSandbox int
 	Launcher               Launcher
