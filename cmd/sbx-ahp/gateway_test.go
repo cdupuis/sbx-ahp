@@ -53,8 +53,13 @@ func newGateway(t *testing.T, ids ...string) *gateway {
 // startGateway starts serve against a fake daemon holding sandboxes. Serve
 // listens only after it has discovered their agents.
 func startGateway(t *testing.T, sandboxes ...fakesbx.Sandbox) *gateway {
+	return startGatewayWithPolicy(t, false, sandboxes...)
+}
+
+func startGatewayWithPolicy(t *testing.T, runningOnly bool, sandboxes ...fakesbx.Sandbox) *gateway {
 	t.Helper()
 	g := &gateway{t: t, d: fakesbx.New(t), agents: map[string]fakeacp.Config{}, changed: make(chan struct{})}
+	g.d.RunningOnly = runningOnly
 	g.d.Programs = func(sandboxID string, argv []string) fakesbx.Program {
 		if argv[0] != "claude-agent-acp" {
 			return nil
@@ -75,7 +80,11 @@ func startGateway(t *testing.T, sandboxes ...fakesbx.Sandbox) *gateway {
 	}
 	socket := g.d.ServeUnix()
 	dir := privateDir(t)
-	g.r = startServe(t, testEnv(t), defaultFactory, serveArgs(socket, dir, "--log-level", "debug", "--max-sessions-per-sandbox", "20")...)
+	args := serveArgs(socket, dir, "--log-level", "debug", "--max-sessions-per-sandbox", "20")
+	if runningOnly {
+		args = append(args, "--running-only")
+	}
+	g.r = startServe(t, testEnv(t), defaultFactory, args...)
 	m := regexp.MustCompile(`listening on (ws://\S+/ahp)`).FindStringSubmatch(g.r.stderr.String())
 	if m == nil {
 		t.Fatalf("no listen address in:\n%s", g.r.stderr)

@@ -25,3 +25,5 @@ require (
 	golang.org/x/term v0.48.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
+
+replace github.com/docker/sandbox-sdk/go => github.com/mdelapenya/sandbox-sdk/go v0.0.0-20261216165532-9b5f92fb8f10

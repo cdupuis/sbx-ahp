@@ -73,6 +73,9 @@ type Sandbox struct {
 	Renewals   []int
 	// NoProcesses refuses process starts as Docker Next does.
 	NoProcesses bool
+	// StopBeforeCommand simulates the sandbox stopping just before the named
+	// executable is admitted, after discovery has already completed.
+	StopBeforeCommand string
 }
 
 // Started records a process start request.
@@ -94,7 +97,8 @@ type SignalRecord struct {
 
 // Daemon is the fake daemon.
 type Daemon struct {
-	t *testing.T
+	t           *testing.T
+	RunningOnly bool
 
 	mu             sync.Mutex
 	sandboxes      map[string]*Sandbox
@@ -313,11 +317,22 @@ func (d *Daemon) sandboxJSON(sb *Sandbox) map[string]any {
 }
 
 func (d *Daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v0/"), "/")
+	path := r.URL.Path
+	suffix, strict := strings.CutPrefix(path, "/v0/running-only/")
+	if strict && d.RunningOnly {
+		path = "/v0/" + suffix
+	}
+	parts := strings.Split(strings.TrimPrefix(path, "/v0/"), "/")
+	if d.RunningOnly && !strict && len(parts) >= 3 && parts[0] == "sandboxes" &&
+		(parts[2] == "exec" || parts[2] == "processes") {
+		d.t.Errorf("strict gateway used the regular process route: %s %s", r.Method, path)
+		http.Error(w, "use the running-only process API", http.StatusBadRequest)
+		return
+	}
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/v0/features":
+	case r.Method == http.MethodGet && path == "/v0/features":
 		d.serveFeatures(w)
-	case r.Method == http.MethodGet && r.URL.Path == "/v0/sandboxes":
+	case r.Method == http.MethodGet && path == "/v0/sandboxes":
 		d.serveList(w)
 	case len(parts) == 2 && parts[0] == "sandboxes" && r.Method == http.MethodGet:
 		d.serveSandbox(w, parts[1])
@@ -579,6 +594,9 @@ func (d *Daemon) serveStart(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	d.mu.Lock()
+	if sb := d.sandboxes[id]; sb != nil && sb.StopBeforeCommand == req.Cmd[0] {
+		sb.Status = "stopped"
+	}
 	sb, ok := d.runningSandbox(w, id)
 	if !ok {
 		d.mu.Unlock()
