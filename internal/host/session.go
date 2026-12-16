@@ -2,6 +2,7 @@ package host
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -31,6 +32,12 @@ type SessionStart struct {
 	Sandbox catalog.SandboxID
 	Launch  catalog.Launch
 	Cwd     string
+}
+
+// Waker starts stopped sandboxes. Wake may block; the host calls it off its
+// goroutine.
+type Waker interface {
+	Wake(ctx context.Context, sandbox catalog.SandboxID) (catalog.Launch, error)
 }
 
 // Launcher starts the ACP side of sessions. StartSession is called on the
@@ -67,6 +74,7 @@ type session struct {
 	createdAt   string
 	phase       SessionPhase
 	disposed    bool
+	waking      bool // the sandbox is starting; the agent starts after it
 	port        SessionPort
 	session     *ahptypes.SessionState
 	chat        *ahptypes.ChatState
@@ -157,22 +165,31 @@ func (h *Host) setSandboxes(list []catalog.Sandbox) {
 		sb := list[i]
 		next[sb.ID] = &sb
 	}
+	running := func(id catalog.SandboxID) bool {
+		sb, ok := next[id]
+		if !ok {
+			return false
+		}
+		_, asleep := sb.Agent.(catalog.Asleep)
+		return !asleep
+	}
 	for _, uri := range sortedKeys(h.sessions) {
 		s := h.sessions[uri]
-		if _, ok := next[s.sandbox]; !ok {
+		if !running(s.sandbox) && !s.waking {
 			h.endSession(s, "sandboxGone", "the sandbox "+s.sandboxName+" stopped or is no longer exposed")
 		}
 	}
 	for _, uri := range sortedKeys(h.terminals) {
 		t := h.terminals[uri]
-		if _, ok := next[t.sandbox]; !ok {
+		if !running(t.sandbox) {
 			h.endTerminal(t)
 		}
 	}
 	h.sandboxes = next
 	h.exposed = h.exposed[:0]
 	for _, sb := range next {
-		if _, ok := sb.Agent.(catalog.Ready); ok {
+		switch sb.Agent.(type) {
+		case catalog.Ready, catalog.Asleep:
 			h.exposed = append(h.exposed, sb)
 		}
 	}
@@ -207,15 +224,27 @@ func providerID(id catalog.SandboxID) string {
 }
 
 func agentInfo(sb *catalog.Sandbox) ahptypes.AgentInfo {
-	launch := sb.Agent.(catalog.Ready).Launch
-	name := launch.ShortName() + " · " + sb.Name
-	if sb.ID.Backend() == "cloud" {
+	var short, kit string
+	var asleep bool
+	switch a := sb.Agent.(type) {
+	case catalog.Ready:
+		short, kit = a.Launch.ShortName(), a.Launch.Kit
+	case catalog.Asleep:
+		short, kit, asleep = a.Agent, a.Kit, true
+	}
+	name := short + " · " + sb.Name
+	switch {
+	case sb.ID.Backend() == "cloud" && asleep:
+		name += " (cloud, stopped)"
+	case sb.ID.Backend() == "cloud":
 		name += " (cloud)"
+	case asleep:
+		name += " (stopped)"
 	}
 	return ahptypes.AgentInfo{
 		Provider:    providerID(sb.ID),
 		DisplayName: name,
-		Description: "Sandbox " + sb.Name + ", kit " + launch.Kit,
+		Description: "Sandbox " + sb.Name + ", kit " + kit,
 		// Clients such as VS Code send no prompt without a model to select.
 		// The one model stands for the agent's own configured model; sbx-ahp
 		// ignores the selection.
@@ -223,7 +252,7 @@ func agentInfo(sb *catalog.Sandbox) ahptypes.AgentInfo {
 	}
 }
 
-// readySandbox returns the exposed, Ready sandbox named by x: an id, else a
+// readySandbox returns the exposed sandbox named by x: an id, else a
 // name unique among exposed sandboxes, optionally prefixed with its backend.
 func (h *Host) readySandbox(x string) (*catalog.Sandbox, bool) {
 	for _, sb := range h.exposed {
@@ -320,9 +349,16 @@ func (h *Host) createSession(r *request, p ahptypes.CreateSessionParams) *rpcErr
 		return &rpcErr{code: ahptypes.ErrorCodePermissionDenied,
 			message: fmt.Sprintf("sandbox %s has reached its limit of %d sessions", sb.Name, h.opts.MaxSessionsPerSandbox)}
 	}
-	launch := sb.Agent.(catalog.Ready).Launch
+	ready, isReady := sb.Agent.(catalog.Ready)
+	launch := ready.Launch
 	cwd := launch.DefaultCwd
 	wd := sandboxURI(sb.ID, launch.DefaultCwd)
+	if !isReady {
+		if h.opts.Waker == nil {
+			return &rpcErr{code: ahptypes.ErrorCodeProviderNotFound, message: "sandbox " + sb.Name + " is stopped"}
+		}
+		cwd, wd = "", sandboxURI(sb.ID, "/")
+	}
 	if len(p.WorkingDirectories) > 0 && strings.HasPrefix(p.WorkingDirectories[0], sandboxPrefix) {
 		named, path, err := h.parseSandboxURI(p.WorkingDirectories[0])
 		if err != nil {
@@ -368,10 +404,49 @@ func (h *Host) createSession(r *request, p ahptypes.CreateSessionParams) *rpcErr
 	r.ok(nil)
 	h.notifyRoot("root/sessionAdded", ahptypes.SessionAddedParams{Channel: ahptypes.RootResourceURI, Summary: s.summary()})
 	h.setActiveSessions()
-	if h.opts.Launcher != nil {
+	switch {
+	case h.opts.Launcher == nil:
+	case isReady:
 		s.port = h.opts.Launcher.StartSession(SessionStart{URI: s.uri, Sandbox: sb.ID, Launch: launch, Cwd: cwd})
+	default:
+		h.wakeForSession(s, sb.ID, cwd)
 	}
 	return nil
+}
+
+// awaken returns a function that starts sb if it is asleep. Call it on the
+// host goroutine and run the result off it.
+func (h *Host) awaken(sb *catalog.Sandbox) func(context.Context) error {
+	if _, asleep := sb.Agent.(catalog.Asleep); !asleep || h.opts.Waker == nil {
+		return func(context.Context) error { return nil }
+	}
+	id := sb.ID
+	return func(ctx context.Context) error {
+		_, err := h.opts.Waker.Wake(ctx, id)
+		return err
+	}
+}
+
+// wakeForSession starts a stopped sandbox, then the session's agent.
+func (h *Host) wakeForSession(s *session, id catalog.SandboxID, cwd string) {
+	s.waking = true
+	go func() {
+		launch, err := h.opts.Waker.Wake(context.Background(), id)
+		h.do(func() {
+			s.waking = false
+			if s.disposed || s.phase != PhaseCreating {
+				return
+			}
+			if err != nil {
+				h.failSession(s, "sandboxStartFailed", err.Error())
+				return
+			}
+			if cwd == "" {
+				cwd = launch.DefaultCwd
+			}
+			s.port = h.opts.Launcher.StartSession(SessionStart{URI: s.uri, Sandbox: id, Launch: launch, Cwd: cwd})
+		})
+	}()
 }
 
 func (h *Host) disposeSession(uri string) *rpcErr {

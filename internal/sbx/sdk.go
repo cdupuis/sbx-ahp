@@ -120,11 +120,15 @@ func (s *sdkClient) List(ctx context.Context) ([]SandboxInfo, error) {
 		}
 		info := sb.Info()
 		var digests []string
+		var kits []KitInfo
 		for _, k := range info.Kits {
-			digests = append(digests, k.Digest)
+			if k.Digest != "" {
+				digests = append(digests, k.Digest)
+			}
+			kits = append(kits, KitInfo{Name: k.Name, Ref: k.Ref, Kind: string(k.Kind)})
 		}
 		slices.Sort(digests)
-		out = append(out, SandboxInfo{ID: info.ID, Name: info.DisplayName, Status: Status(info.Status), KitDigests: digests})
+		out = append(out, SandboxInfo{ID: info.ID, Name: info.DisplayName, Status: Status(info.Status), KitDigests: digests, Kits: kits})
 		handles[info.ID] = sb
 	}
 	s.mu.Lock()
@@ -208,6 +212,14 @@ func (s *sdkClient) RenewTimeout(ctx context.Context, id string, seconds int) er
 		return err
 	}
 	return mapErr(sb.RenewTimeout(ctx, time.Duration(seconds)*time.Second))
+}
+
+func (s *sdkClient) StartSandbox(ctx context.Context, id string) error {
+	sb, err := s.handle(ctx, id)
+	if err != nil {
+		return err
+	}
+	return mapErr(sb.Start(ctx))
 }
 
 type sdkProcess struct{ p *sandbox.Process }

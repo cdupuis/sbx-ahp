@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -41,6 +42,9 @@ type Options struct {
 	Publish    func([]Sandbox)
 	Logger     *slog.Logger
 	RetryAfter time.Duration // 0 is 30 seconds
+	// Wake lists the backends whose stopped sandboxes are offered and
+	// started on first use.
+	Wake map[string]bool
 }
 
 // Entry is a sandbox with its exposure, for `sbx-ahp list`.
@@ -55,6 +59,7 @@ type state struct {
 	discovering bool      // a discovery is running
 	retryAt     time.Time // a failed discovery retries after this
 	gen         int       // invalidates discoveries started for older digests
+	wokeAt      time.Time // lists fetched before this predate the wake
 }
 
 // Catalog tracks sandboxes across backends.
@@ -63,6 +68,7 @@ type Catalog struct {
 	log  *slog.Logger
 
 	mu        sync.Mutex
+	waking    map[SandboxID]*wakeCall
 	states    map[SandboxID]*state
 	listWarn  map[string]time.Time
 	published string
@@ -80,7 +86,7 @@ func New(opts Options) *Catalog {
 	if opts.Publish == nil {
 		opts.Publish = func([]Sandbox) {}
 	}
-	return &Catalog{opts: opts, log: opts.Logger, states: map[SandboxID]*state{}, listWarn: map[string]time.Time{}}
+	return &Catalog{opts: opts, log: opts.Logger, states: map[SandboxID]*state{}, listWarn: map[string]time.Time{}, waking: map[SandboxID]*wakeCall{}}
 }
 
 // Run polls every backend until ctx ends.
@@ -141,7 +147,13 @@ func (c *Catalog) Entries() []Entry {
 		case Discovering:
 			e.Reason = "agent discovery has not finished"
 		}
-		if st.sb.Status != sbx.StatusRunning {
+		if _, asleep := st.sb.Agent.(Asleep); asleep {
+			e.Exposed = c.selected(st.sb)
+			e.Reason = "the sandbox is " + string(st.sb.Status) + "; sbx-ahp starts it on first use"
+			if !e.Exposed {
+				e.Reason = "not selected by --sandbox"
+			}
+		} else if st.sb.Status != sbx.StatusRunning {
 			e.Exposed, e.Reason = false, "the sandbox is "+string(st.sb.Status)
 		}
 		out = append(out, e)
@@ -165,6 +177,7 @@ func (c *Catalog) selected(sb Sandbox) bool {
 
 func (c *Catalog) poll(ctx context.Context, client sbx.Client) {
 	backend := client.Backend()
+	listedAt := time.Now()
 	lctx, cancel := context.WithTimeout(ctx, callTimeout)
 	list, err := client.List(lctx)
 	cancel()
@@ -194,11 +207,23 @@ func (c *Catalog) poll(ctx context.Context, client sbx.Client) {
 			st = &state{sb: Sandbox{ID: id, Name: info.Name, Status: info.Status, KitDigests: digests, Agent: Discovering{}}}
 			c.states[id] = st
 		}
+		if c.waking[id] != nil || st.wokeAt.After(listedAt) {
+			continue
+		}
 		wasRunning := st.sb.Status == sbx.StatusRunning
 		st.sb.Name = info.Name
 		st.sb.Status = info.Status
 		if info.Status != sbx.StatusRunning {
+			st.sb.Agent = Discovering{}
+			if info.Status == sbx.StatusStopped && c.opts.Wake[backend] {
+				if agent, kit, ok := guessACP(info.Kits); ok {
+					st.sb.Agent = Asleep{Agent: agent, Kit: kit}
+				}
+			}
 			continue
+		}
+		if _, asleep := st.sb.Agent.(Asleep); asleep {
+			wasRunning = false
 		}
 		switch {
 		case !wasRunning:
@@ -341,7 +366,8 @@ func discoverAgent(ctx context.Context, client sbx.Client, id string) (AgentStat
 func (c *Catalog) publishLocked() {
 	var exposed []Sandbox
 	for _, st := range c.states {
-		if st.sb.Status == sbx.StatusRunning && c.selected(st.sb) {
+		_, asleep := st.sb.Agent.(Asleep)
+		if (st.sb.Status == sbx.StatusRunning || asleep) && c.selected(st.sb) {
 			exposed = append(exposed, st.sb)
 		}
 	}
@@ -369,6 +395,8 @@ func publishKey(list []Sandbox) string {
 			}
 		case Unavailable:
 			b.WriteString("unavailable")
+		case Asleep:
+			b.WriteString("asleep\x00" + a.Agent + "\x00" + a.Kit)
 		default:
 			b.WriteString("discovering")
 		}
@@ -383,4 +411,138 @@ func oneLine(s string) string {
 		s = s[:200]
 	}
 	return s
+}
+
+const (
+	wakeTimeout = 3 * time.Minute
+	maxKitName  = 100
+)
+
+type wakeCall struct {
+	done   chan struct{}
+	launch Launch
+	err    error
+}
+
+// guessACP reports whether a sandbox's kits look like they declare an ACP
+// agent: a kit named like "claude-acp". It returns the agent's short name,
+// taken from the workload kit when there is one, and the ACP kit's name.
+func guessACP(kits []sbx.KitInfo) (agent, kit string, ok bool) {
+	for _, k := range kits {
+		name := kitName(k)
+		if len(name) > maxKitName {
+			continue
+		}
+		if base, found := strings.CutSuffix(name, "-acp"); found && base != "" {
+			agent, kit, ok = base, name, true
+		}
+	}
+	if !ok {
+		return "", "", false
+	}
+	for _, k := range kits {
+		if k.Kind == "workload" && kitName(k) != "" && len(kitName(k)) <= maxKitName {
+			agent = kitName(k)
+		}
+	}
+	return agent, kit, true
+}
+
+// kitName is a kit's descriptor name, else the last path element of its
+// reference without a tag or digest.
+func kitName(k sbx.KitInfo) string {
+	if k.Name != "" {
+		return k.Name
+	}
+	ref := k.Ref
+	ref, _, _ = strings.Cut(ref, "@")
+	if i := strings.LastIndex(ref, "/"); i >= 0 {
+		ref = ref[i+1:]
+	}
+	if i := strings.LastIndex(ref, ":"); i >= 0 {
+		ref = ref[:i]
+	}
+	return ref
+}
+
+// Wake starts a stopped sandbox, discovers its agent and publishes it. A
+// running sandbox only has its agent read. Concurrent calls for one sandbox
+// share one start.
+func (c *Catalog) Wake(ctx context.Context, id SandboxID) (Launch, error) {
+	c.mu.Lock()
+	if call := c.waking[id]; call != nil {
+		c.mu.Unlock()
+		select {
+		case <-call.done:
+			return call.launch, call.err
+		case <-ctx.Done():
+			return Launch{}, ctx.Err()
+		}
+	}
+	st := c.states[id]
+	if st == nil {
+		c.mu.Unlock()
+		return Launch{}, errors.New("the sandbox is gone")
+	}
+	if r, ok := st.sb.Agent.(Ready); ok && st.sb.Status == sbx.StatusRunning {
+		c.mu.Unlock()
+		return r.Launch, nil
+	}
+	call := &wakeCall{done: make(chan struct{})}
+	c.waking[id] = call
+	c.mu.Unlock()
+
+	call.launch, call.err = c.wake(ctx, id)
+	c.mu.Lock()
+	delete(c.waking, id)
+	c.mu.Unlock()
+	close(call.done)
+	return call.launch, call.err
+}
+
+func (c *Catalog) client(backend string) sbx.Client {
+	for _, b := range c.opts.Backends {
+		if b.Client.Backend() == backend {
+			return b.Client
+		}
+	}
+	return nil
+}
+
+func (c *Catalog) wake(ctx context.Context, id SandboxID) (Launch, error) {
+	client := c.client(id.Backend())
+	if client == nil {
+		return Launch{}, errors.New("the sandbox's backend is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, wakeTimeout)
+	defer cancel()
+	c.log.Info("Starting a stopped sandbox for a client", "sandbox_id", string(id))
+	if err := client.StartSandbox(ctx, id.Raw()); err != nil {
+		c.log.Warn("Could not start a stopped sandbox", "sandbox_id", string(id), "error", err)
+		return Launch{}, fmt.Errorf("could not start the sandbox: %w", err)
+	}
+	agent, _ := discoverAgent(ctx, client, id.Raw())
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st := c.states[id]
+	if st == nil {
+		return Launch{}, errors.New("the sandbox is gone")
+	}
+	st.sb.Status = sbx.StatusRunning
+	st.wokeAt = time.Now()
+	st.gen++
+	switch a := agent.(type) {
+	case Ready:
+		st.sb.Agent = a
+		c.log.Info("Sandbox agent discovered", "sandbox", st.sb.Name, "sandbox_id", string(id), "agent", a.Launch.Agent, "kit", a.Launch.Kit)
+		c.publishLocked()
+		return a.Launch, nil
+	case Unavailable:
+		st.sb.Agent = a
+		c.publishLocked()
+		return Launch{}, errors.New("the sandbox started, but " + a.Reason)
+	}
+	st.sb.Agent = Discovering{}
+	c.publishLocked()
+	return Launch{}, errors.New("the sandbox started, but its agent could not be read")
 }

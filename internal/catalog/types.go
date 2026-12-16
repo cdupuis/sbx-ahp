@@ -43,6 +43,15 @@ type Ready struct{ Launch Launch }
 // Unavailable is shown by `sbx-ahp list` and logged; it never reaches clients.
 type Unavailable struct{ Reason string }
 
+// Asleep is a stopped sandbox whose kits look like they declare an ACP
+// agent. Agent and Kit are guessed from kit names; waking the sandbox runs
+// discovery and replaces the guess.
+type Asleep struct {
+	Agent string // short agent name, such as "claude"
+	Kit   string
+}
+
+func (Asleep) agentState()      {}
 func (Discovering) agentState() {}
 func (Ready) agentState()       {}
 func (Unavailable) agentState() {}

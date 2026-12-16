@@ -30,7 +30,7 @@ import (
 // AllFeatures are the actions the fake serves by default.
 var AllFeatures = []string{
 	"feature.get", "sandbox.list", "sandbox.get", "process.exec", "process.start", "process.get",
-	"process.list", "process.signal", "process.interact", "sandbox.renew_timeout",
+	"process.list", "process.signal", "process.interact", "sandbox.renew_timeout", "sandbox.start",
 }
 
 // Proc is a running fake process as its Program sees it.
@@ -107,6 +107,7 @@ type Daemon struct {
 	signals        []SignalRecord
 	listRequests   int
 	execs          int
+	starts         map[string]int
 
 	// Exec answers exec requests; nil runs the discovery script against the
 	// sandbox's kits.
@@ -293,6 +294,14 @@ func (d *Daemon) sandboxJSON(sb *Sandbox) map[string]any {
 	for _, digest := range sb.Digests {
 		kits = append(kits, map[string]any{"ref": "oci://docker.io/fake/kit", "digest": digest, "kind": "mixin"})
 	}
+	stems := make([]string, 0, len(sb.Kits))
+	for stem := range sb.Kits {
+		stems = append(stems, stem)
+	}
+	sort.Strings(stems)
+	for _, stem := range stems {
+		kits = append(kits, map[string]any{"ref": "oci://docker.io/sbx/" + stem, "name": stem, "kind": "mixin"})
+	}
 	m := map[string]any{"id": sb.ID, "status": sb.Status, "display_name": sb.Name, "etag": "e1", "_info": "fake"}
 	if kits != nil {
 		m["kits"] = kits
@@ -311,6 +320,8 @@ func (d *Daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		d.serveSandbox(w, parts[1])
 	case len(parts) == 3 && parts[2] == "exec" && r.Method == http.MethodPost:
 		d.serveExec(w, r, parts[1])
+	case len(parts) == 3 && parts[2] == "start" && r.Method == http.MethodPost:
+		d.serveStartSandbox(w, parts[1])
 	case len(parts) == 3 && parts[2] == "renew-timeout" && r.Method == http.MethodPost:
 		d.serveRenew(w, r, parts[1])
 	case len(parts) == 3 && parts[2] == "processes" && r.Method == http.MethodPost:
@@ -438,6 +449,29 @@ func (d *Daemon) serveExec(w http.ResponseWriter, r *http.Request, id string) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"exit_code": res.ExitCode, "stdout": res.Stdout, "stderr": []byte{}, "incomplete": res.Incomplete, "_info": "fake",
 	})
+}
+
+// SandboxStarts counts start requests for a sandbox.
+func (d *Daemon) SandboxStarts(id string) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.starts[id]
+}
+
+func (d *Daemon) serveStartSandbox(w http.ResponseWriter, id string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	sb := d.sandboxes[id]
+	if sb == nil {
+		writeError(w, http.StatusNotFound, "not_found", "", "no sandbox")
+		return
+	}
+	if d.starts == nil {
+		d.starts = map[string]int{}
+	}
+	d.starts[id]++
+	sb.Status = "running"
+	writeJSON(w, http.StatusOK, d.sandboxJSON(sb))
 }
 
 func (d *Daemon) serveRenew(w http.ResponseWriter, r *http.Request, id string) {

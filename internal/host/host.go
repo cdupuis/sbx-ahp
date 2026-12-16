@@ -45,6 +45,7 @@ type Options struct {
 	Launcher               Launcher
 	Terminals              TerminalStarter
 	Browser                Browser
+	Waker                  Waker
 	ReplayMaxEnvelopes     int // 0 keeps the default of 10,000
 }
 

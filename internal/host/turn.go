@@ -64,7 +64,7 @@ func (h *Host) precondition(ch *channel, a ahptypes.StateAction) string {
 			return "the agent process ended; create a new session"
 		case s.phase == PhaseFailed:
 			return "the agent failed to start; create a new session"
-		case s.phase != PhaseReady && s.phase != PhaseCreating || s.port == nil:
+		case s.phase != PhaseReady && s.phase != PhaseCreating || s.port == nil && !s.waking:
 			return "the session is not ready"
 		case s.turn.active != "":
 			return "a turn is in progress"

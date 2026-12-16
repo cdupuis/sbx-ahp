@@ -230,3 +230,7 @@ func newLogger(c config.Config, w io.Writer) *slog.Logger {
 	}
 	return slog.New(slog.NewTextHandler(w, opts))
 }
+
+func wakeBackends(c config.Config) map[string]bool {
+	return map[string]bool{"local": c.WakeLocal, "cloud": c.WakeCloud}
+}

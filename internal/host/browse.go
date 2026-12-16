@@ -87,8 +87,13 @@ func (h *Host) browse(r *request, uri string, f func(sb *catalog.Sandbox, path s
 	if path == "" {
 		path = "/"
 	}
+	wake := h.awaken(sb)
 	go func() {
-		result, err := f(&snapshot, path)
+		var result any
+		err := wake(context.Background())
+		if err == nil {
+			result, err = f(&snapshot, path)
+		}
 		h.do(func() {
 			if err != nil {
 				r.fail(resourceError(err))

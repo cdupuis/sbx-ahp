@@ -1087,3 +1087,38 @@ func TestGatewayBackendWithoutProcesses(t *testing.T) {
 		t.Fatalf("creation error %+v", e)
 	}
 }
+
+func TestGatewayWakesStoppedSandbox(t *testing.T) {
+	g := newGateway(t)
+	g.d.AddSandbox(fakesbx.Sandbox{ID: "z", Name: "z", Status: "stopped", Kits: claudeKits(t), WorkingDir: "/work/z"})
+	c := g.client("waker")
+	c.next(func(ev ahp.ClientEvent) bool {
+		a, ok := ev.Event.(ahp.SubscriptionEventAction)
+		changed, _ := a.Envelope.Action.Value.(*ahptypes.RootAgentsChangedAction)
+		return ok && changed != nil && len(changed.Agents) == 1 && changed.Agents[0].DisplayName == "claude · z (stopped)"
+	})
+
+	s := c.ready("")
+	if n := g.d.SandboxStarts("z"); n != 1 {
+		t.Fatalf("%d sandbox starts, want 1", n)
+	}
+	if env := c.finish(s, c.prompt(s, "echo awake")); envType(env) != ahptypes.ActionTypeChatTurnComplete {
+		t.Fatalf("prompt: %s %v", envType(env), env.RejectionReason)
+	}
+	if got := lastTurnText(c.chatState(s)); got != "awake" {
+		t.Fatalf("answer %q", got)
+	}
+	if wd := c.sessionState(s).WorkingDirectories; len(wd) != 1 || wd[0] != "file:///sandboxes/local:z/" {
+		t.Fatalf("working directories %v", wd)
+	}
+	if started := g.d.Started(); len(started) == 0 || started[len(started)-1].WorkingDir != "/work/z" {
+		t.Fatalf("agent started %+v", started)
+	}
+	root, _, err := g.client("after").Subscribe(context.Background(), ahptypes.RootResourceURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agents := root.Snapshot.State.Root.Agents; len(agents) != 1 || agents[0].DisplayName != "claude · z" {
+		t.Fatalf("agents after waking %+v", agents)
+	}
+}

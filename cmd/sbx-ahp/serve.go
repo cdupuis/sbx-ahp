@@ -93,9 +93,17 @@ func serve(ctx context.Context, args []string, env config.Env, factory clientFac
 	}
 	launcher := &session.Launcher{Clients: byBackend, Version: readBuild().version, Logger: log}
 	terminals := &terminal.Starter{Clients: byBackend, Logger: log}
+	var h *host.Host
+	cat := catalog.New(catalog.Options{
+		Backends: catalogBackends(clients, c),
+		Filter:   c.Sandboxes,
+		Publish:  func(list []catalog.Sandbox) { h.SetSandboxes(list) },
+		Logger:   log,
+		Wake:     wakeBackends(c),
+	})
 	hostCtx, stopHost := context.WithCancel(context.Background())
 	defer stopHost()
-	h := host.New(host.Options{
+	h = host.New(host.Options{
 		Logger:                 log,
 		Version:                readBuild().version,
 		MaxSessionsPerSandbox:  c.MaxSessionsPerSandbox,
@@ -103,17 +111,12 @@ func serve(ctx context.Context, args []string, env config.Env, factory clientFac
 		Launcher:               launcher,
 		Terminals:              terminals,
 		Browser:                &browse.Browser{Clients: byBackend},
+		Waker:                  cat,
 	})
 	launcher.Host = h
 	terminals.Host = h
 	go h.Run(hostCtx)
 
-	cat := catalog.New(catalog.Options{
-		Backends: catalogBackends(clients, c),
-		Filter:   c.Sandboxes,
-		Publish:  h.SetSandboxes,
-		Logger:   log,
-	})
 	cat.PollOnce(ctx, initialDiscovery)
 	catCtx, stopCatalog := context.WithCancel(context.Background())
 	defer stopCatalog()

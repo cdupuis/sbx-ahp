@@ -35,6 +35,8 @@ func (f *fakeClient) Exec(context.Context, string, []string) ([]byte, int, bool,
 func (f *fakeClient) Start(context.Context, string, sbx.ProcessSpec) (sbx.Process, error) {
 	return nil, io.EOF
 }
+func (f *fakeClient) StartSandbox(context.Context, string) error { return nil }
+
 func (f *fakeClient) RenewTimeout(_ context.Context, id string, seconds int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -68,6 +68,12 @@ in cloud sandboxes with an id unique to this installation, so startup cleanup
 never stops another machine's gateway. Keep-alive stops after the idle limit,
 so a forgotten session does not keep a cloud sandbox running indefinitely.
 
+**Starting sandboxes.** With `--wake-local` (the default) or `--wake-cloud`,
+anyone with the token can start a stopped sandbox that sbx-ahp offers, as
+`sbx run` would. Only sandboxes selected by `--sandbox` whose kit names end in
+`-acp` are offered, and a start is the only action taken before the sandbox
+runs; its agent is then discovered like any other.
+
 Out of scope: an attacker who already runs code on the host as you, and an
 escape from a sandbox into the host, which sbx must prevent. sbx-ahp trusts
 `sandboxd` and the cloud API; the SDK refuses a daemon socket that another user
@@ -114,3 +120,6 @@ agents may echo prompts there.
     before it touches any process.
 17. The PAT never reaches logs, errors or AHP messages, and the installation
     tag scopes cloud cleanup to this installation.
+18. Stopped sandboxes are started only for a client request on an offered
+    sandbox, at most one start per sandbox at a time, and cloud sandboxes only
+    with `--wake-cloud`.

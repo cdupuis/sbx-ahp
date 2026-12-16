@@ -131,8 +131,13 @@ func (h *Host) createTerminal(r *request, p ahptypes.CreateTerminalParams) *rpcE
 	}
 	h.pendingTerminals[p.Channel] = true
 	h.pendingTerminalsOn[sb.ID]++
+	wake := h.awaken(sb)
 	go func() {
-		port, err := h.opts.Terminals.StartTerminal(context.Background(), start)
+		var port TerminalPort
+		err := wake(context.Background())
+		if err == nil {
+			port, err = h.opts.Terminals.StartTerminal(context.Background(), start)
+		}
 		h.do(func() {
 			delete(h.pendingTerminals, start.URI)
 			h.pendingTerminalsOn[start.Sandbox]--

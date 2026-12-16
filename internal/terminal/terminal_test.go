@@ -69,6 +69,7 @@ func (c fakeClient) Features(context.Context) (map[string]bool, error)          
 func (c fakeClient) List(context.Context) ([]sbx.SandboxInfo, error)              { return nil, nil }
 func (c fakeClient) TaggedRunning(context.Context, string) ([]sbx.Process, error) { return nil, nil }
 func (c fakeClient) RenewTimeout(context.Context, string, int) error              { return nil }
+func (c fakeClient) StartSandbox(context.Context, string) error                   { return nil }
 func (c fakeClient) Exec(context.Context, string, []string) ([]byte, int, bool, error) {
 	return nil, 0, false, nil
 }

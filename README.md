@@ -39,7 +39,7 @@ Building from a clone works too: `go build ./cmd/sbx-ahp`. sbx-ahp needs Go
   ```
 
   `sbx-ahp list` exits with status 3 and prints these commands when the API is off.
-- A running sandbox whose kits declare one ACP agent with
+- A sandbox whose kits declare one ACP agent with
   `com.docker.sandbox/acp@1`, for example Claude with the `claude-acp` mixin.
 
 ## Use
@@ -69,6 +69,14 @@ it. Name a sandbox in a working directory or terminal `cwd` as
 `file:///sandboxes/<sandbox>/<path>`, where `<sandbox>` is a unique sandbox
 name or its backend-qualified id, such as `local:<id>`.
 
+A stopped sandbox whose kits include one named like `claude-acp` is offered
+as an agent marked "(stopped)". The first session, terminal or file request
+for it starts the sandbox, which can take a minute, and then reads its agent
+as usual. A session created this way works in the sandbox root unless the
+client names a folder. `--wake-local=false` and `--wake-cloud` turn this off
+for local sandboxes and on for cloud ones; starting a cloud sandbox uses your
+cloud account.
+
 `sbx-ahp token --rotate` replaces the token. The running gateway notices within
 two seconds and closes every connection.
 
@@ -84,7 +92,7 @@ Every `serve` flag has an environment variable; the flag wins.
 | `--listen HOST:PORT` | `SBX_AHP_LISTEN` | `127.0.0.1:8765` |
 | `--allow-remote` | `SBX_AHP_ALLOW_REMOTE` | off |
 | `--allow-query-token` | `SBX_AHP_ALLOW_QUERY_TOKEN` | off |
-| `--sandbox NAME_OR_ID` (repeatable) | `SBX_AHP_SANDBOXES` | all running sandboxes |
+| `--sandbox NAME_OR_ID` (repeatable) | `SBX_AHP_SANDBOXES` | all sandboxes |
 | `--allow-origin ORIGIN` (repeatable) | `SBX_AHP_ALLOW_ORIGINS` | none |
 | `--token-file PATH` | `SBX_AHP_TOKEN_FILE` | `<config dir>/sbx-ahp/token` |
 | `--socket PATH` | `SBX_AHP_SOCKET` | the SDK default |
@@ -101,6 +109,8 @@ Every `serve` flag has an environment variable; the flag wins.
 | `--cloud-poll-interval DURATION` | `SBX_AHP_CLOUD_POLL_INTERVAL` | `10s` |
 | `--cloud-keepalive DURATION` | `SBX_AHP_CLOUD_KEEPALIVE` | `30m` |
 | `--cloud-idle-limit DURATION` | `SBX_AHP_CLOUD_IDLE_LIMIT` | `2h` |
+| `--wake-local` | `SBX_AHP_WAKE_LOCAL` | on |
+| `--wake-cloud` | `SBX_AHP_WAKE_CLOUD` | off |
 
 `<config dir>` is `~/Library/Application Support` on macOS and
 `$XDG_CONFIG_HOME` or `~/.config` on Linux. One `serve` runs per user: a second

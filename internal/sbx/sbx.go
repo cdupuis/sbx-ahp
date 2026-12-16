@@ -13,12 +13,23 @@ import (
 // Status is a sandbox status as the API reports it.
 type Status string
 
-const StatusRunning Status = "running"
+const (
+	StatusRunning Status = "running"
+	StatusStopped Status = "stopped"
+)
 
 type SandboxInfo struct {
 	ID, Name   string
 	Status     Status
-	KitDigests []string // sorted
+	KitDigests []string // sorted, without empty ones
+	Kits       []KitInfo
+}
+
+// KitInfo is one kit a sandbox was created with.
+type KitInfo struct {
+	Name string // from the kit's descriptor, when known
+	Ref  string
+	Kind string // "workload" or "mixin"
 }
 
 type ProcessSpec struct {
@@ -63,6 +74,8 @@ type Client interface {
 	TaggedRunning(ctx context.Context, id string) ([]Process, error)
 	// RenewTimeout resets a sandbox's deadline to now plus seconds.
 	RenewTimeout(ctx context.Context, id string, seconds int) error
+	// StartSandbox starts a stopped sandbox and waits until it runs.
+	StartSandbox(ctx context.Context, id string) error
 }
 
 type Process interface {

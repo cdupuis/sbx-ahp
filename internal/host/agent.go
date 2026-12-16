@@ -129,16 +129,21 @@ func (h *Host) SessionFailed(uri, errorType, message string) {
 		if s == nil || s.phase != PhaseCreating {
 			return
 		}
-		s.phase = PhaseFailed
-		h.log.Warn("Agent failed to start", "session", uri, "sandbox", s.sandboxName, "cause", errorType)
-		h.dispatch(uri, ahptypes.StateAction{Value: &ahptypes.SessionCreationFailedAction{
-			Type: ahptypes.ActionTypeSessionCreationFailed, Error: ahptypes.ErrorInfo{ErrorType: errorType, Message: message},
-		}})
-		s.turn.queued = nil
-		if s.turn.active != "" {
-			h.endTurnWithError(s, errorType, message)
-		}
+		h.failSession(s, errorType, message)
 	})
+}
+
+// failSession ends a session whose agent could not start.
+func (h *Host) failSession(s *session, errorType, message string) {
+	s.phase = PhaseFailed
+	h.log.Warn("Agent failed to start", "session", s.uri, "sandbox", s.sandboxName, "cause", errorType)
+	h.dispatch(s.uri, ahptypes.StateAction{Value: &ahptypes.SessionCreationFailedAction{
+		Type: ahptypes.ActionTypeSessionCreationFailed, Error: ahptypes.ErrorInfo{ErrorType: errorType, Message: message},
+	}})
+	s.turn.queued = nil
+	if s.turn.active != "" {
+		h.endTurnWithError(s, errorType, message)
+	}
 }
 
 // AgentEvent applies one agent update to the session's active turn.

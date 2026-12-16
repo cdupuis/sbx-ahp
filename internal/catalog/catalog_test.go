@@ -84,8 +84,14 @@ func start(t *testing.T, filter []string, d *fakesbx.Daemon, cloud bool) (*catal
 		}
 		backends = append(backends, catalog.Backend{Client: c, PollInterval: poll})
 	}
+	return run(t, catalog.Options{Backends: backends, Filter: filter})
+}
+
+func run(t *testing.T, opts catalog.Options) (*catalog.Catalog, *published) {
+	t.Helper()
 	p := &published{ch: make(chan []catalog.Sandbox, 1000)}
-	c := catalog.New(catalog.Options{Backends: backends, Filter: filter, Publish: p.publish, RetryAfter: poll})
+	opts.Publish, opts.RetryAfter = p.publish, poll
+	c := catalog.New(opts)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { c.Run(ctx); close(done) }()
@@ -206,5 +212,72 @@ func TestPollOnceWaitsForDiscovery(t *testing.T) {
 	e := c.Entries()
 	if len(e) != 1 || !e[0].Exposed {
 		t.Fatalf("entries after PollOnce %+v", e)
+	}
+}
+
+func startWaking(t *testing.T, d *fakesbx.Daemon, wake bool) (*catalog.Catalog, *published) {
+	t.Helper()
+	local, err := sbx.NewLocal(d.ServeUnix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return run(t, catalog.Options{Backends: []catalog.Backend{{Client: local, PollInterval: poll}}, Wake: map[string]bool{"local": wake}})
+}
+
+func TestWakeStoppedSandbox(t *testing.T) {
+	d := fakesbx.New(t)
+	d.AddSandbox(fakesbx.Sandbox{ID: "s1", Name: "one", Status: "stopped", Kits: claudeKits(t), WorkingDir: "/home/agent/work"})
+	d.AddSandbox(fakesbx.Sandbox{ID: "s2", Name: "two", Status: "stopped",
+		Kits: map[string][]byte{"claude": descriptor(t, "../kitacp/testdata/claude.yaml")}})
+	c, p := startWaking(t, d, true)
+	list := p.until(t, "s1 is offered asleep", func(l []catalog.Sandbox) bool { return has(l, "local:s1") })
+	if len(list) != 1 || list[0].Agent != (catalog.Asleep{Agent: "claude", Kit: "claude-acp"}) {
+		t.Fatalf("published %+v", list)
+	}
+	for _, e := range c.Entries() {
+		if e.ID == "local:s1" && (!e.Exposed || !strings.Contains(e.Reason, "starts it on first use")) {
+			t.Fatalf("s1 entry %+v", e)
+		}
+		if e.ID == "local:s2" && e.Exposed {
+			t.Fatalf("s2 without an ACP kit is exposed: %+v", e)
+		}
+	}
+
+	results := make(chan error, 2)
+	launches := make(chan catalog.Launch, 2)
+	for range 2 {
+		go func() {
+			launch, err := c.Wake(context.Background(), "local:s1")
+			launches <- launch
+			results <- err
+		}()
+	}
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+		if launch := <-launches; launch.Agent != "com.docker.kit/claude" || launch.DefaultCwd != "/home/agent/work" {
+			t.Fatalf("launch %+v", launch)
+		}
+	}
+	if n := d.SandboxStarts("s1"); n != 1 {
+		t.Fatalf("%d starts, want 1", n)
+	}
+	p.until(t, "s1 is ready", func(l []catalog.Sandbox) bool { return len(readyIDs(l)) == 1 })
+}
+
+func TestStoppedSandboxNotOfferedWithoutWake(t *testing.T) {
+	d := fakesbx.New(t)
+	d.AddSandbox(fakesbx.Sandbox{ID: "s1", Name: "one", Status: "stopped", Kits: claudeKits(t)})
+	d.AddSandbox(fakesbx.Sandbox{ID: "r1", Name: "run", Kits: claudeKits(t)})
+	c, p := startWaking(t, d, false)
+	list := p.until(t, "r1 is ready", func(l []catalog.Sandbox) bool { return len(readyIDs(l)) == 1 })
+	if has(list, "local:s1") {
+		t.Fatalf("stopped sandbox published: %+v", list)
+	}
+	for _, e := range c.Entries() {
+		if e.ID == "local:s1" && (e.Exposed || e.Reason != "the sandbox is stopped") {
+			t.Fatalf("s1 entry %+v", e)
+		}
 	}
 }

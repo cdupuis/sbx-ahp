@@ -39,14 +39,21 @@ func list(ctx context.Context, args []string, env config.Env, factory clientFact
 	if code := checkFeatures(ctx, clients, c, env, stderr); code != exitOK {
 		return code
 	}
-	cat := catalog.New(catalog.Options{Backends: catalogBackends(clients, c), Filter: c.Sandboxes, Logger: slog.New(slog.DiscardHandler)})
+	cat := catalog.New(catalog.Options{Backends: catalogBackends(clients, c), Filter: c.Sandboxes, Logger: slog.New(slog.DiscardHandler), Wake: wakeBackends(c)})
 	cat.PollOnce(ctx, initialDiscovery)
 	entries := []listEntry{}
 	for _, e := range cat.Entries() {
 		le := listEntry{Name: e.Name, ID: string(e.ID), Backend: e.ID.Backend(), Status: string(e.Status), Exposed: e.Exposed}
-		if r, ok := e.Agent.(catalog.Ready); ok && e.Exposed {
-			le.Agent, le.Kit = r.Launch.Agent, r.Launch.Kit
-		} else {
+		switch a := e.Agent.(type) {
+		case catalog.Ready:
+			if e.Exposed {
+				le.Agent, le.Kit = a.Launch.Agent, a.Launch.Kit
+			} else {
+				le.Reason = e.Reason
+			}
+		case catalog.Asleep:
+			le.Agent, le.Kit, le.Reason = a.Agent, a.Kit, e.Reason
+		default:
 			le.Reason = e.Reason
 		}
 		entries = append(entries, le)
@@ -61,8 +68,11 @@ func list(ctx context.Context, args []string, env config.Env, factory clientFact
 	fmt.Fprintln(tw, "NAME\tID\tSTATUS\tAGENT\tEXPOSED")
 	for _, e := range entries {
 		exposed := "yes"
-		if !e.Exposed {
+		switch {
+		case !e.Exposed:
 			exposed = "no: " + e.Reason
+		case e.Reason != "":
+			exposed = "yes: " + e.Reason
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", e.Name, e.ID, e.Status, e.Agent, exposed)
 	}

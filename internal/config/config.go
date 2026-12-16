@@ -59,6 +59,8 @@ type Config struct {
 	CloudPollInterval time.Duration
 	CloudKeepalive    time.Duration
 	CloudIdleLimit    time.Duration
+	WakeLocal         bool
+	WakeCloud         bool
 
 	Rotate bool // token --rotate
 	JSON   bool // list --json
@@ -96,6 +98,7 @@ const (
 	fLogFormat
 	fBackends // --local, --cloud and the cloud credentials
 	fCloudTiming
+	fWake
 	fQueryToken
 	fRotate
 	fJSON
@@ -104,9 +107,9 @@ const (
 const (
 	serveFields = fListen | fAllowRemote | fSandbox | fAllowOrigin | fTokenFile | fSocket |
 		fPollInterval | fMaxClients | fMaxSessions | fMaxTerminals | fLogLevel | fLogFormat |
-		fBackends | fCloudTiming | fQueryToken
+		fBackends | fCloudTiming | fQueryToken | fWake
 	tokenFields = fTokenFile | fRotate
-	listFields  = fSandbox | fSocket | fBackends | fJSON
+	listFields  = fSandbox | fSocket | fBackends | fJSON | fWake
 )
 
 // ParseServe parses the flags of `sbx-ahp serve`.
@@ -296,6 +299,8 @@ func parse(name string, fields fieldSet, args []string, env Env, usage io.Writer
 	p.str(fCloudTiming, "cloud-poll-interval", "SBX_AHP_CLOUD_POLL_INTERVAL", "cloud catalog poll `DURATION` (default 10s, minimum 2s)")
 	p.str(fCloudTiming, "cloud-keepalive", "SBX_AHP_CLOUD_KEEPALIVE", "deadline `DURATION` renewed on cloud sandboxes in use (default 30m, minimum 3m)")
 	p.str(fCloudTiming, "cloud-idle-limit", "SBX_AHP_CLOUD_IDLE_LIMIT", "stop renewing a cloud sandbox after this `DURATION` without client actions (default 2h)")
+	p.boolean(fWake, "wake-local", "SBX_AHP_WAKE_LOCAL", "offer stopped local sandboxes whose kits name an ACP agent, and start them on first use", true)
+	p.boolean(fWake, "wake-cloud", "SBX_AHP_WAKE_CLOUD", "offer stopped cloud sandboxes whose kits name an ACP agent, and start them on first use", false)
 	if p.has(fRotate) {
 		p.bools["rotate"] = p.fs.Bool("rotate", false, "replace the token before printing it")
 	}
@@ -321,6 +326,7 @@ func parse(name string, fields fieldSet, args []string, env Env, usage io.Writer
 		LogLevel:               slog.LevelInfo,
 		LogFormat:              "text",
 		Local:                  true,
+		WakeLocal:              true,
 		CloudPollInterval:      DefaultCloudPollInterval,
 		CloudKeepalive:         DefaultCloudKeepalive,
 		CloudIdleLimit:         DefaultCloudIdleLimit,
@@ -407,6 +413,14 @@ func parse(name string, fields fieldSet, args []string, env Env, usage io.Writer
 		}
 		if c.Cloud && (c.CloudUsername == "" || c.CloudPATFile == "") {
 			return Config{}, errors.New("--cloud needs --cloud-username and --cloud-pat-file")
+		}
+	}
+	if p.has(fWake) {
+		if c.WakeLocal, err = p.boolValue("wake-local", true); err != nil {
+			return Config{}, err
+		}
+		if c.WakeCloud, err = p.boolValue("wake-cloud", false); err != nil {
+			return Config{}, err
 		}
 	}
 	if err := p.duration("cloud-poll-interval", &c.CloudPollInterval, MinCloudPollInterval); err != nil {

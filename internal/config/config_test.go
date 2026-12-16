@@ -159,6 +159,20 @@ func TestParseServeCloud(t *testing.T) {
 	}
 }
 
+func TestParseWake(t *testing.T) {
+	c, err := ParseServe(nil, envOf(nil), io.Discard)
+	if err != nil || !c.WakeLocal || c.WakeCloud {
+		t.Fatalf("defaults: local %v cloud %v %v", c.WakeLocal, c.WakeCloud, err)
+	}
+	c, err = ParseList([]string{"--wake-local=false"}, envOf(map[string]string{"SBX_AHP_WAKE_CLOUD": "true"}), io.Discard)
+	if err != nil || c.WakeLocal || !c.WakeCloud {
+		t.Fatalf("set: local %v cloud %v %v", c.WakeLocal, c.WakeCloud, err)
+	}
+	if _, err := ParseToken([]string{"--wake-local"}, envOf(nil), io.Discard); err == nil {
+		t.Fatal("token accepted --wake-local")
+	}
+}
+
 func TestParseTokenAndList(t *testing.T) {
 	c, err := ParseToken([]string{"--rotate", "--token-file", "/t"}, envOf(nil), io.Discard)
 	if err != nil {
