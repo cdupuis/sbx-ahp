@@ -22,7 +22,9 @@ token in a URL can leak through proxy logs and history; the `Origin` allowlist
 still applies, so a web page cannot connect unless its origin is allowed. The realistic risk is leakage, so the token
 lives in a `0600` file in a `0700` directory, is never logged, carries the
 recognizable prefix `sbxahp_`, and rotation closes live connections. A
-non-loopback bind takes `--allow-remote`. Every client action is validated
+non-loopback bind takes `--allow-remote`. With `--tls-cert`, sbx-ahp serves
+only TLS 1.2 or later; the key file gets the token file's owner and mode
+checks, and an expired certificate is refused at startup. Every client action is validated
 against server state; actions outside v1 are refused and change nothing.
 
 **Whatever runs inside a sandbox.** A prompt-injected agent is the ordinary
@@ -99,7 +101,8 @@ agents may echo prompts there.
    errors or AHP messages. The query token is accepted only with
    `--allow-query-token`, only as `tkn`, and query strings are never logged.
 3. Token and PAT file permissions are enforced on creation and on load.
-4. A non-loopback bind is impossible without `--allow-remote`.
+4. A non-loopback bind is impossible without `--allow-remote`, which warns
+   unless TLS is on.
 5. The Origin allowlist is exact and starts empty.
 6. Every limit above is enforced and tested.
 7. Agent standard error, terminal bytes and kit `env` values never reach logs

@@ -61,6 +61,8 @@ type Config struct {
 	CloudIdleLimit    time.Duration
 	WakeLocal         bool
 	WakeCloud         bool
+	TLSCert           string
+	TLSKey            string
 
 	Rotate bool // token --rotate
 	JSON   bool // list --json
@@ -109,12 +111,13 @@ const (
 	fRotate
 	fJSON
 	fAll
+	fTLS
 )
 
 const (
 	serveFields = fListen | fAllowRemote | fSandbox | fAllowOrigin | fTokenFile | fSocket |
 		fPollInterval | fMaxClients | fMaxSessions | fMaxTerminals | fLogLevel | fLogFormat |
-		fBackends | fCloudTiming | fQueryToken | fWake
+		fBackends | fCloudTiming | fQueryToken | fWake | fTLS
 	tokenFields = fTokenFile | fRotate
 	listFields  = fSandbox | fSocket | fBackends | fJSON | fWake | fAll
 )
@@ -306,6 +309,8 @@ func parse(name string, fields fieldSet, args []string, env Env, usage io.Writer
 	p.str(fCloudTiming, "cloud-poll-interval", "SBX_AHP_CLOUD_POLL_INTERVAL", "cloud catalog poll `DURATION` (default 10s, minimum 2s)")
 	p.str(fCloudTiming, "cloud-keepalive", "SBX_AHP_CLOUD_KEEPALIVE", "deadline `DURATION` renewed on cloud sandboxes in use (default 30m, minimum 3m)")
 	p.str(fCloudTiming, "cloud-idle-limit", "SBX_AHP_CLOUD_IDLE_LIMIT", "stop renewing a cloud sandbox after this `DURATION` without client actions (default 2h)")
+	p.str(fTLS, "tls-cert", "SBX_AHP_TLS_CERT", "serve wss:// with the PEM certificate chain in `PATH` (needs --tls-key)")
+	p.str(fTLS, "tls-key", "SBX_AHP_TLS_KEY", "`PATH` of the PEM private key for --tls-cert; only you may read it")
 	p.boolean(fWake, "wake-local", "SBX_AHP_WAKE_LOCAL", "offer stopped local sandboxes whose kits name an ACP agent, and start them on first use", true)
 	p.boolean(fWake, "wake-cloud", "SBX_AHP_WAKE_CLOUD", "offer stopped cloud sandboxes whose kits name an ACP agent, and start them on first use", false)
 	if p.has(fRotate) {
@@ -427,6 +432,11 @@ func parse(name string, fields fieldSet, args []string, env Env, usage io.Writer
 		if c.Cloud && (c.CloudUsername == "" || c.CloudPATFile == "") {
 			return Config{}, errors.New("--cloud needs --cloud-username and --cloud-pat-file")
 		}
+	}
+	c.TLSCert, _ = p.value("tls-cert")
+	c.TLSKey, _ = p.value("tls-key")
+	if (c.TLSCert == "") != (c.TLSKey == "") {
+		return Config{}, errors.New("--tls-cert and --tls-key go together")
 	}
 	if p.has(fWake) {
 		if c.WakeLocal, err = p.boolValue("wake-local", true); err != nil {

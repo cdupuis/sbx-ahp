@@ -113,6 +113,12 @@ func ReadPrivate(path string, max int64) ([]byte, error) {
 	if err := checkDir(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
+	return ReadOwn(path, max)
+}
+
+// ReadOwn is ReadPrivate without the directory check, for secrets such as a
+// TLS key that tools keep beside public files.
+func ReadOwn(path string, max int64) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		if errors.Is(err, syscall.ELOOP) {

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -73,6 +75,13 @@ func serve(ctx context.Context, args []string, env config.Env, factory clientFac
 		fmt.Fprintf(stderr, "sbx-ahp: token file: %v\n", err)
 		return exitUsage
 	}
+	var tlsConfig *tls.Config
+	if c.TLSCert != "" {
+		if tlsConfig, err = loadTLS(c.TLSCert, c.TLSKey, time.Now()); err != nil {
+			fmt.Fprintf(stderr, "sbx-ahp: TLS: %v\n", err)
+			return exitUsage
+		}
+	}
 	clients, code := factory.backends(c, env, stderr)
 	if code != exitOK {
 		return code
@@ -81,8 +90,8 @@ func serve(ctx context.Context, args []string, env config.Env, factory clientFac
 		return code
 	}
 	log.Info("Starting sbx-ahp", "listen", c.Listen, "socket", socketDisplay(c.Socket, env), "token_file", c.TokenFile,
-		"sandboxes", c.Sandboxes, "local", c.Local, "cloud", c.Cloud, "allow_query_token", c.AllowQueryToken)
-	if c.AllowRemote {
+		"sandboxes", c.Sandboxes, "local", c.Local, "cloud", c.Cloud, "allow_query_token", c.AllowQueryToken, "tls", tlsConfig != nil)
+	if c.AllowRemote && tlsConfig == nil {
 		log.Warn("listening on " + c.Listen + " without TLS; anyone who can reach it and holds the token controls the exposed sandboxes")
 	}
 	killOrphans(ctx, clients, log)
@@ -132,13 +141,17 @@ func serve(ctx context.Context, args []string, env config.Env, factory clientFac
 		fmt.Fprintf(stderr, "sbx-ahp: cannot listen on %s: %v\n", c.Listen, err)
 		return exitListen
 	}
+	scheme := "ws"
+	if tlsConfig != nil {
+		listener, scheme = tls.NewListener(listener, tlsConfig), "wss"
+	}
 	go server.WatchToken(catCtx, c.TokenFile, tokenCheckInterval, tokens, log, func(reason string) {
 		h.CloseAll(websocket.StatusPolicyViolation, reason)
 	})
 	httpServer := srv.HTTPServer()
 	served := make(chan error, 1)
 	go func() { served <- httpServer.Serve(listener) }()
-	fmt.Fprintf(stderr, "sbx-ahp listening on ws://%s/ahp; token in %s (print it with `sbx-ahp token`)\n", listener.Addr(), c.TokenFile)
+	fmt.Fprintf(stderr, "sbx-ahp listening on %s://%s/ahp; token in %s (print it with `sbx-ahp token`)\n", scheme, listener.Addr(), c.TokenFile)
 
 	select {
 	case <-ctx.Done():
@@ -167,4 +180,34 @@ func serve(ctx context.Context, args []string, env config.Env, factory clientFac
 		log.Error("Shutdown took too long; exiting")
 		return exitInternal
 	}
+}
+
+const maxPEM = 1 << 20
+
+// loadTLS reads a certificate chain and its key. The key must belong to the
+// current user and grant nothing to others.
+func loadTLS(certFile, keyFile string, now time.Time) (*tls.Config, error) {
+	certPEM, err := os.ReadFile(certFile)
+	if err != nil {
+		return nil, err
+	}
+	if len(certPEM) > maxPEM {
+		return nil, fmt.Errorf("%s is larger than 1 MiB", certFile)
+	}
+	keyPEM, err := token.ReadOwn(keyFile, maxPEM)
+	if err != nil {
+		return nil, err
+	}
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("%s and %s: %w", certFile, keyFile, err)
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", certFile, err)
+	}
+	if now.After(leaf.NotAfter) {
+		return nil, fmt.Errorf("%s expired on %s", certFile, leaf.NotAfter.Format(time.DateOnly))
+	}
+	return &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}, nil
 }

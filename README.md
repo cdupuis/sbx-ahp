@@ -116,6 +116,8 @@ Every `serve` flag has an environment variable; the flag wins.
 | `--cloud-poll-interval DURATION` | `SBX_AHP_CLOUD_POLL_INTERVAL` | `10s` |
 | `--cloud-keepalive DURATION` | `SBX_AHP_CLOUD_KEEPALIVE` | `30m` |
 | `--cloud-idle-limit DURATION` | `SBX_AHP_CLOUD_IDLE_LIMIT` | `2h` |
+| `--tls-cert PATH` | `SBX_AHP_TLS_CERT` | none: serve `ws://` |
+| `--tls-key PATH` | `SBX_AHP_TLS_KEY` | |
 | `--wake-local` | `SBX_AHP_WAKE_LOCAL` | on |
 | `--wake-cloud` | `SBX_AHP_WAKE_CLOUD` | off |
 
@@ -159,6 +161,19 @@ reload the window.
 A token in a URL can end up in proxy logs, so keep `--allow-query-token` to
 loopback or a tunnel you control.
 
+To connect over `wss://`, give sbx-ahp a certificate that macOS trusts; VS
+Code refuses a self-signed one without asking. [mkcert](https://github.com/FiloSottile/mkcert)
+creates one for loopback:
+
+```sh
+mkcert -install
+mkcert -cert-file ~/.config/sbx-ahp-cert.pem -key-file ~/.config/sbx-ahp-key.pem localhost 127.0.0.1
+sbx-ahp serve --allow-query-token --allow-origin vscode-file://vscode-app \
+  --tls-cert ~/.config/sbx-ahp-cert.pem --tls-key ~/.config/sbx-ahp-key.pem
+```
+
+Then set `"address": "wss://127.0.0.1:8765/ahp"`.
+
 ## Cloud sandboxes
 
 `serve --cloud` adds your cloud sandboxes to the local ones; add
@@ -183,8 +198,11 @@ end.
 
 ## Reaching sbx-ahp from another machine
 
-sbx-ahp has no TLS and listens on loopback by default. Reach it through a
+sbx-ahp listens on loopback by default. Reach it with TLS, or through a
 tunnel that keeps the token encrypted on the network:
+
+- `--listen 0.0.0.0:8765 --allow-remote --tls-cert PATH --tls-key PATH` serves
+  `wss://` on every interface, with a certificate for the name clients use.
 
 - SSH: `ssh -L 8765:127.0.0.1:8765 <your machine>`, then connect to
   `ws://127.0.0.1:8765/ahp` on the other machine.
@@ -192,8 +210,8 @@ tunnel that keeps the token encrypted on the network:
   tailnet.
 - A reverse proxy that terminates TLS and forwards to `127.0.0.1:8765`.
 
-`--listen 0.0.0.0:8765 --allow-remote` binds every interface without TLS, which
-sends the token in clear text; sbx-ahp warns when it starts that way.
+`--allow-remote` without `--tls-cert` sends the token in clear text; sbx-ahp
+warns when it starts that way.
 
 ## What sbx-ahp v1 does not do
 
