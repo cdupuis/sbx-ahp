@@ -920,6 +920,11 @@ func TestGatewayWorkspaceBrowsing(t *testing.T) {
 		switch {
 		case strings.Contains(argv[2], "kit.yaml"):
 			return fakesbx.ExecResult{Stdout: fakesbx.DiscoveryOutput(sb)}
+		case strings.Contains(argv[2], "wc -c"):
+			if argv[4] == "/work/a/README.md" {
+				return fakesbx.ExecResult{Stdout: []byte("# hello\n")}
+			}
+			return fakesbx.ExecResult{ExitCode: 3}
 		case strings.Contains(argv[2], "printf 'd"):
 			if argv[4] != "/work/a" {
 				return fakesbx.ExecResult{ExitCode: 3}
@@ -974,8 +979,15 @@ func TestGatewayWorkspaceBrowsing(t *testing.T) {
 	if err != nil || res.Type != ahptypes.ResourceTypeDirectory {
 		t.Fatalf("resolve %+v %v", res, err)
 	}
-	if _, err := cl.ResourceRead(ctx, ahptypes.ResourceReadParams{Uri: "file:///sandboxes/a/work/a/README.md"}); err == nil || !strings.Contains(err.Error(), "-32009") {
-		t.Fatalf("resourceRead: %v", err)
+	read, err := cl.ResourceRead(ctx, ahptypes.ResourceReadParams{Uri: "file:///sandboxes/a/work/a/README.md"})
+	if err != nil || read.Data != "# hello\n" || read.Encoding != ahptypes.ContentEncodingUtf8 {
+		t.Fatalf("resourceRead %+v %v", read, err)
+	}
+	if _, err := cl.ResourceRead(ctx, ahptypes.ResourceReadParams{Uri: "file:///sandboxes/a/work/a/missing"}); err == nil || !strings.Contains(err.Error(), "-32008") {
+		t.Fatalf("resourceRead of a missing file: %v", err)
+	}
+	if _, err := cl.ResourceWrite(ctx, ahptypes.ResourceWriteParams{Uri: "file:///sandboxes/a/work/a/README.md", Data: "x"}); err == nil || !strings.Contains(err.Error(), "-32009") {
+		t.Fatalf("resourceWrite: %v", err)
 	}
 	recursive := true
 	watch, err := cl.CreateResourceWatch(ctx, ahptypes.CreateResourceWatchParams{Uri: "file:///sandboxes/a/work/a/src", Recursive: &recursive})

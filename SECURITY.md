@@ -44,10 +44,12 @@ sbx-ahp is a new path out of the sandbox, so:
    session's channels; a message that names another ACP session id is dropped,
    and a permission request or question with one is refused. Limits count per
    sandbox or narrower.
-4. Folder listing (`resourceList`, `resourceResolve`) is read-only, reaches
-   only `file:///sandboxes/`, passes the path to a fixed script as an
-   argument, and keeps at most 2,000 valid entry names from at most 1 MiB of
-   output. `createResourceWatch` under `file:///sandboxes/` returns a watch
+4. File access (`resourceList`, `resourceResolve`, `resourceRead`) is
+   read-only, reaches only `file:///sandboxes/`, passes the path to a fixed
+   script as an argument, keeps at most 2,000 valid entry names from at most
+   1 MiB of listing output, and reads files of at most 2 MiB. Anyone with the
+   token can already run a shell in the sandbox, so reading grants nothing
+   new. `createResourceWatch` under `file:///sandboxes/` returns a watch
    that never reports a change (at most 64 per connection). Every other
    `resource*` method is refused.
 5. Every byte from a sandbox is bounded: ACP lines (10 MiB), stored chat

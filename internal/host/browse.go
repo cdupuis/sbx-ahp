@@ -1,10 +1,13 @@
 package host
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/microsoft/agent-host-protocol/clients/go/ahptypes"
 
@@ -27,6 +30,8 @@ type Browser interface {
 	List(ctx context.Context, sandbox catalog.SandboxID, dir string) ([]DirEntry, error)
 	// Resolve returns "file", "directory" or "symlink".
 	Resolve(ctx context.Context, sandbox catalog.SandboxID, path string, follow bool) (string, error)
+	// Read returns a file's contents.
+	Read(ctx context.Context, sandbox catalog.SandboxID, path string) ([]byte, error)
 }
 
 // Errors a Browser returns for answers the client should see.
@@ -176,4 +181,17 @@ func (h *Host) releaseWatch(c *Conn, uri string) {
 	}
 	h.removeChannel(uri)
 	c.watches--
+}
+
+func (h *Host) resourceRead(r *request, p ahptypes.ResourceReadParams) *rpcErr {
+	return h.browse(r, p.Uri, func(sb *catalog.Sandbox, path string) (any, error) {
+		data, err := h.opts.Browser.Read(context.Background(), sb.ID, path)
+		if err != nil {
+			return nil, err
+		}
+		if utf8.Valid(data) && !bytes.ContainsRune(data, 0) {
+			return ahptypes.ResourceReadResult{Data: string(data), Encoding: ahptypes.ContentEncodingUtf8}, nil
+		}
+		return ahptypes.ResourceReadResult{Data: base64.StdEncoding.EncodeToString(data), Encoding: ahptypes.ContentEncodingBase64}, nil
+	})
 }

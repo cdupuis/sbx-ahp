@@ -92,3 +92,23 @@ func TestCleanPath(t *testing.T) {
 		}
 	}
 }
+
+func TestReadScript(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "go.mod")
+	if err := os.WriteFile(file, []byte("module x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := runSh(t, readScript, file, "100"); code != 0 || string(out) != "module x\n" {
+		t.Fatalf("read: %d %q", code, out)
+	}
+	if _, code := runSh(t, readScript, file, "3"); code != codeTooBig {
+		t.Fatalf("too big exited %d", code)
+	}
+	if _, code := runSh(t, readScript, dir, "100"); code != codeFolder {
+		t.Fatalf("folder exited %d", code)
+	}
+	if _, code := runSh(t, readScript, filepath.Join(dir, "missing"), "100"); code != codeMissing {
+		t.Fatalf("missing exited %d", code)
+	}
+}

@@ -57,8 +57,9 @@ Code, send the token as `?tkn=<token>`, which sbx-ahp accepts only with
 AgentHostClient on iOS, need it allowed with `--allow-origin`.
 
 A session's working directory names a sandbox path. sbx-ahp lists folders
-(read-only) under `file:///sandboxes/`, its `defaultDirectory`, so clients such
-as VS Code can pick a workspace inside a sandbox. A client that sends a folder
+and reads files (read-only, up to 2 MiB) under `file:///sandboxes/`, its
+`defaultDirectory`, so clients such as VS Code can pick a workspace inside a
+sandbox and open its files. A client that sends a folder
 on its own machine instead gets the sandbox's default directory.
 
 Each exposed sandbox is one AHP agent. Its provider id is the backend and the
@@ -179,8 +180,8 @@ sends the token in clear text; sbx-ahp warns when it starts that way.
 
 ## What sbx-ahp v1 does not do
 
-Reading or writing files and reporting file changes (folder listing, path
-resolving and watches are served; watches report no changes), changesets, automations, model selection,
+Writing files and reporting file changes (listing folders, resolving paths,
+reading files and watches are served; watches report no changes), changesets, automations, model selection,
 message queues, MCP server management, attachments, sessions that survive a
 restart, and sandboxes that declare more than one ACP agent. Agent questions
 are supported as forms; questions that ask the user to open a URL are refused.

@@ -25,6 +25,9 @@ const (
 	maxName     = 255
 	codeMissing = 3
 	codeDenied  = 4
+	codeTooBig  = 5
+	codeFolder  = 6
+	maxFile     = 2 << 20
 	// perSandbox bounds concurrent listings in one sandbox: clients such as
 	// VS Code probe many paths at once, and a burst of execs fails.
 	perSandbox = 4
@@ -44,6 +47,15 @@ const resolveScript = `if [ "$2" = nofollow ] && [ -L "$1" ]; then echo l
 elif [ -d "$1" ]; then echo d
 elif [ -e "$1" ]; then echo f
 else exit 3; fi
+`
+
+// readScript prints file $1 if it is at most $2 bytes.
+const readScript = `[ -e "$1" ] || exit 3
+[ -d "$1" ] && exit 6
+[ -r "$1" ] || exit 4
+size=$(wc -c < "$1") || exit 4
+[ "$size" -le "$2" ] || exit 5
+cat -- "$1"
 `
 
 // Browser implements host.Browser over the SDK.
@@ -101,6 +113,10 @@ func (b *Browser) exec(ctx context.Context, id catalog.SandboxID, argv []string)
 		return nil, host.ErrResourceNotFound
 	case code == codeDenied:
 		return nil, host.ErrResourceDenied
+	case code == codeTooBig:
+		return nil, fmt.Errorf("%w: the file is larger than %d MiB", host.ErrResourceDenied, maxFile>>20)
+	case code == codeFolder:
+		return nil, fmt.Errorf("%w: it is a folder", host.ErrResourceInvalid)
 	case code != 0:
 		return nil, fmt.Errorf("the listing exited with %d", code)
 	case incomplete || len(out) > maxOutput:
@@ -171,4 +187,20 @@ func (b *Browser) Resolve(ctx context.Context, id catalog.SandboxID, p string, f
 		return "symlink", nil
 	}
 	return "", errors.New("unexpected answer from the sandbox")
+}
+
+// Read implements host.Browser.
+func (b *Browser) Read(ctx context.Context, id catalog.SandboxID, p string) ([]byte, error) {
+	p, err := cleanPath(p)
+	if err != nil {
+		return nil, err
+	}
+	out, err := b.exec(ctx, id, []string{"sh", "-c", readScript, "sh", p, fmt.Sprint(maxFile)})
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > maxFile {
+		return nil, fmt.Errorf("%w: the file is larger than %d MiB", host.ErrResourceDenied, maxFile>>20)
+	}
+	return out, nil
 }

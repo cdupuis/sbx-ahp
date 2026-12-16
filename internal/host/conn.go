@@ -101,7 +101,7 @@ var unsupportedMethods = map[string]bool{
 }
 
 var fileMethods = map[string]bool{
-	"resourceRead": true, "resourceWrite": true, "resourceCopy": true,
+	"resourceWrite": true, "resourceCopy": true,
 	"resourceDelete": true, "resourceMove": true, "resourceMkdir": true,
 	"resourceRequest": true,
 }
@@ -209,6 +209,14 @@ func (c *Conn) handle(in Inbound) {
 		p, err := decodeParams[ahptypes.ResourceListParams](in.Params)
 		if err == nil {
 			err = h.resourceList(r, p)
+		}
+		if err != nil {
+			r.fail(err)
+		}
+	case in.Method == "resourceRead":
+		p, err := decodeParams[ahptypes.ResourceReadParams](in.Params)
+		if err == nil {
+			err = h.resourceRead(r, p)
 		}
 		if err != nil {
 			r.fail(err)
