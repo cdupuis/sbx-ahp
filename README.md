@@ -158,8 +158,8 @@ agent picker, and use **Choose Workspace** to pick a folder in that sandbox. Edi
 editor window. After `sbx-ahp token --rotate`, update `connectionToken` and
 reload the window.
 
-A token in a URL can end up in proxy logs, so keep `--allow-query-token` to
-loopback or a tunnel you control.
+A token in a URL can end up in proxy logs, so use `--allow-query-token` only on
+loopback, over TLS, or through a tunnel you control.
 
 To connect over `wss://`, give sbx-ahp a certificate that macOS trusts; VS
 Code refuses a self-signed one without asking. [mkcert](https://github.com/FiloSottile/mkcert)
@@ -172,7 +172,8 @@ sbx-ahp serve --allow-query-token --allow-origin vscode-file://vscode-app \
   --tls-cert ~/.config/sbx-ahp-cert.pem --tls-key ~/.config/sbx-ahp-key.pem
 ```
 
-Then set `"address": "wss://127.0.0.1:8765/ahp"`.
+Then set `"address": "wss://127.0.0.1:8765/ahp"`. To connect from another
+machine, see [Reaching sbx-ahp from another machine](#reaching-sbx-ahp-from-another-machine).
 
 ## Cloud sandboxes
 
@@ -198,20 +199,41 @@ end.
 
 ## Reaching sbx-ahp from another machine
 
-sbx-ahp listens on loopback by default. Reach it with TLS, or through a
-tunnel that keeps the token encrypted on the network:
+sbx-ahp listens on loopback by default. `--listen HOST:PORT` takes one address:
+an interface's IP, such as your LAN address, or `0.0.0.0:8765` (`[::]:8765`
+with IPv6) for every interface. Any address that is not loopback also needs
+`--allow-remote`. Anyone who can reach the port and holds the token controls
+the exposed sandboxes, so bind the narrowest interface that works.
 
-- `--listen 0.0.0.0:8765 --allow-remote --tls-cert PATH --tls-key PATH` serves
-  `wss://` on every interface, with a certificate for the name clients use.
+Serve TLS so the token is encrypted on the network. The certificate must name
+the address clients dial, and each client machine must trust it. With mkcert:
+
+```sh
+mkcert -install
+mkcert -cert-file ~/.config/sbx-ahp-cert.pem -key-file ~/.config/sbx-ahp-key.pem \
+  localhost 127.0.0.1 <LAN IP or host name>
+sbx-ahp serve --listen 0.0.0.0:8765 --allow-remote \
+  --allow-query-token --allow-origin vscode-file://vscode-app \
+  --tls-cert ~/.config/sbx-ahp-cert.pem --tls-key ~/.config/sbx-ahp-key.pem
+```
+
+On each client machine, add `rootCA.pem` from the directory that
+`mkcert -CAROOT` prints to the system trust store (Keychain Access on macOS),
+then connect to `wss://<LAN IP or host name>:8765/ahp`. A LAN address from
+DHCP can change and then no longer match the certificate; reserve it in your
+router or use a stable host name. macOS may ask once whether `sbx-ahp` may
+accept incoming connections.
+
+`--allow-remote` without `--tls-cert` sends the token in clear text; sbx-ahp
+warns when it starts that way.
+
+Instead of TLS, a tunnel keeps sbx-ahp on loopback:
 
 - SSH: `ssh -L 8765:127.0.0.1:8765 <your machine>`, then connect to
   `ws://127.0.0.1:8765/ahp` on the other machine.
 - Tailscale: `tailscale serve --bg 8765` serves it over HTTPS inside your
   tailnet.
 - A reverse proxy that terminates TLS and forwards to `127.0.0.1:8765`.
-
-`--allow-remote` without `--tls-cert` sends the token in clear text; sbx-ahp
-warns when it starts that way.
 
 ## What sbx-ahp v1 does not do
 
