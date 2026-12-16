@@ -1,0 +1,11 @@
+schemaVersion: "3"
+displayName: Other ACP
+description: Declares a second agent.
+kind: mixin
+version: "1.0.0"
+provides: ["other"]
+capabilities:
+  - type: com.docker.sandbox/acp@1
+    config:
+      agent: other
+      command: "other-agent --acp"

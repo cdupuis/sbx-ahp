@@ -1,0 +1,10 @@
+schemaVersion: "3"
+displayName: Claude ACP
+description: Starts Claude Code as an ACP agent.
+kind: mixin
+version: "1.0.0"
+capabilities:
+  - type: com.docker.sandbox/acp@1
+    config:
+      agent: claude
+      command: [claude-agent-acp]

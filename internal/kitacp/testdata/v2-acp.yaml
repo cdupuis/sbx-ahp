@@ -1,0 +1,12 @@
+schemaVersion: "3"
+displayName: V2 ACP
+description: Declares a protocol version sbx-ahp does not speak.
+kind: mixin
+version: "1.0.0"
+provides: ["future"]
+capabilities:
+  - type: com.docker.sandbox/acp@1
+    config:
+      agent: future
+      command: [future-agent]
+      protocolVersion: 2

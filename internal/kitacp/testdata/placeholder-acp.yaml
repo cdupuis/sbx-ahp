@@ -1,0 +1,11 @@
+schemaVersion: "3"
+displayName: Placeholder ACP
+description: Uses a create-time placeholder.
+kind: mixin
+version: "1.0.0"
+provides: ["held"]
+capabilities:
+  - type: com.docker.sandbox/acp@1
+    config:
+      agent: held
+      command: ["${{ kit.args.bin }}"]
