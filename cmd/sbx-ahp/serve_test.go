@@ -98,6 +98,9 @@ func startServe(t *testing.T, env config.Env, factory clientFactory, args ...str
 		case <-time.After(20 * time.Second):
 			t.Error("serve did not stop")
 		}
+		if t.Failed() {
+			t.Logf("serve log:\n%s", r.stderr)
+		}
 	})
 	select {
 	case <-r.stderr.seen:
@@ -303,18 +306,31 @@ func TestListJSON(t *testing.T) {
 	d.AddSandbox(fakesbx.Sandbox{ID: "s2", Name: "two", Kits: two})
 	d.AddSandbox(fakesbx.Sandbox{ID: "s3", Name: "three", Status: "stopped"})
 	d.AddSandbox(fakesbx.Sandbox{ID: "c1", Name: "remote", Kits: claudeKits(t)})
-	var stdout, stderr bytes.Buffer
-	args := []string{"--json", "--socket", socket, "--cloud", "--cloud-username", "cd", "--cloud-pat-file", writePAT(t)}
-	if code := list(context.Background(), args, testEnv(t), cloudFactory(d), &stdout, &stderr); code != exitOK {
-		t.Fatalf("list exit %d: %s", code, stderr.String())
+	d.AddSandbox(fakesbx.Sandbox{ID: "dn", Name: "next", Kits: claudeKits(t), NoProcesses: true})
+	env, factory, pat := testEnv(t), cloudFactory(d), writePAT(t)
+	run := func(extra ...string) map[string]listEntry {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		args := append([]string{"--json", "--socket", socket, "--cloud", "--cloud-username", "cd", "--cloud-pat-file", pat}, extra...)
+		if code := list(context.Background(), args, env, factory, &stdout, &stderr); code != exitOK {
+			t.Fatalf("list exit %d: %s", code, stderr.String())
+		}
+		var entries []listEntry
+		if err := json.Unmarshal(stdout.Bytes(), &entries); err != nil {
+			t.Fatalf("%v\n%s", err, stdout.String())
+		}
+		byID := map[string]listEntry{}
+		for _, e := range entries {
+			byID[e.ID] = e
+		}
+		return byID
 	}
-	var entries []listEntry
-	if err := json.Unmarshal(stdout.Bytes(), &entries); err != nil {
-		t.Fatalf("%v\n%s", err, stdout.String())
+	byID := run()
+	if e, listed := byID["local:dn"]; listed {
+		t.Errorf("Docker Next sandbox listed without --all: %+v", e)
 	}
-	byID := map[string]listEntry{}
-	for _, e := range entries {
-		byID[e.ID] = e
+	if e := run("--all")["local:dn"]; e.Exposed || !strings.Contains(e.Reason, "Docker Next") {
+		t.Errorf("local:dn with --all %+v", e)
 	}
 	if e := byID["local:s1"]; !e.Exposed || e.Agent != "com.docker.kit/claude" || e.Kit != "claude-acp" || e.Reason != "" {
 		t.Errorf("local:s1 %+v", e)

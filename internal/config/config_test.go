@@ -159,6 +159,16 @@ func TestParseServeCloud(t *testing.T) {
 	}
 }
 
+func TestParseListAll(t *testing.T) {
+	c, err := ParseList([]string{"--all"}, envOf(nil), io.Discard)
+	if err != nil || !c.All {
+		t.Fatalf("list --all: %v %v", c.All, err)
+	}
+	if _, err := ParseServe([]string{"--all"}, envOf(nil), io.Discard); err == nil {
+		t.Fatal("serve accepted --all")
+	}
+}
+
 func TestParseWake(t *testing.T) {
 	c, err := ParseServe(nil, envOf(nil), io.Discard)
 	if err != nil || !c.WakeLocal || c.WakeCloud {

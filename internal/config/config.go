@@ -64,6 +64,7 @@ type Config struct {
 
 	Rotate bool // token --rotate
 	JSON   bool // list --json
+	All    bool // list --all
 }
 
 // DefaultTokenFile is the token path when neither the flag nor its variable is set.
@@ -107,6 +108,7 @@ const (
 	fQueryToken
 	fRotate
 	fJSON
+	fAll
 )
 
 const (
@@ -114,7 +116,7 @@ const (
 		fPollInterval | fMaxClients | fMaxSessions | fMaxTerminals | fLogLevel | fLogFormat |
 		fBackends | fCloudTiming | fQueryToken | fWake
 	tokenFields = fTokenFile | fRotate
-	listFields  = fSandbox | fSocket | fBackends | fJSON | fWake
+	listFields  = fSandbox | fSocket | fBackends | fJSON | fWake | fAll
 )
 
 // ParseServe parses the flags of `sbx-ahp serve`.
@@ -312,6 +314,9 @@ func parse(name string, fields fieldSet, args []string, env Env, usage io.Writer
 	if p.has(fJSON) {
 		p.bools["json"] = p.fs.Bool("json", false, "print JSON")
 	}
+	if p.has(fAll) {
+		p.bools["all"] = p.fs.Bool("all", false, "also list sandboxes whose runtime cannot keep an agent running")
+	}
 
 	if err := p.fs.Parse(args); err != nil {
 		return Config{}, err
@@ -338,6 +343,9 @@ func parse(name string, fields fieldSet, args []string, env Env, usage io.Writer
 	}
 	if b, ok := p.bools["rotate"]; ok {
 		c.Rotate = *b
+	}
+	if b, ok := p.bools["all"]; ok {
+		c.All = *b
 	}
 	if b, ok := p.bools["json"]; ok {
 		c.JSON = *b

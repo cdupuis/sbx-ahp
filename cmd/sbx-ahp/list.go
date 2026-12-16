@@ -43,6 +43,9 @@ func list(ctx context.Context, args []string, env config.Env, factory clientFact
 	cat.PollOnce(ctx, initialDiscovery)
 	entries := []listEntry{}
 	for _, e := range cat.Entries() {
+		if e.Unsupported && !c.All {
+			continue
+		}
 		le := listEntry{Name: e.Name, ID: string(e.ID), Backend: e.ID.Backend(), Status: string(e.Status), Exposed: e.Exposed}
 		switch a := e.Agent.(type) {
 		case catalog.Ready:

@@ -65,6 +65,9 @@ type Entry struct {
 	Sandbox
 	Exposed bool
 	Reason  string // why it is not exposed
+	// Unsupported means the sandbox's runtime cannot keep an agent running,
+	// so it is never exposed.
+	Unsupported bool
 }
 
 type state struct {
@@ -150,6 +153,10 @@ func (c *Catalog) Entries() []Entry {
 	var out []Entry
 	for _, st := range c.states {
 		e := Entry{Sandbox: st.sb}
+		if c.probes(st.sb.ID.Backend()) {
+			longRunning, known := c.opts.Runtimes.Lookup(string(st.sb.ID))
+			e.Unsupported = known && !longRunning
+		}
 		switch a := st.sb.Agent.(type) {
 		case Ready:
 			e.Exposed = c.selected(st.sb)

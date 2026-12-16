@@ -72,8 +72,8 @@ name or its backend-qualified id, such as `local:<id>`.
 Local sandboxes created on sbx's Docker Next runtime cannot keep an agent
 running. The API does not report a sandbox's runtime, so sbx-ahp starts
 `sh -c :` once in each running local sandbox with an agent: if the daemon
-refuses, `sbx-ahp list` shows the sandbox as unavailable. The answers are
-kept in `<config dir>/sbx-ahp/runtimes.json`.
+refuses, sbx-ahp never exposes the sandbox, and `sbx-ahp list` shows it only
+with `--all`. The answers are kept in `<config dir>/sbx-ahp/runtimes.json`.
 
 A stopped sandbox whose kits include one named like `claude-acp` is offered
 as an agent marked "(stopped)"; a local one only after sbx-ahp has seen it
