@@ -250,7 +250,10 @@ func (d *Daemon) Running(sandboxID, tag string) []string {
 	defer d.mu.Unlock()
 	var out []string
 	for id, p := range d.procs {
-		if p.sandboxID == sandboxID && p.tag == tag && !p.exited {
+		p.mu.Lock()
+		exited := p.exited
+		p.mu.Unlock()
+		if p.sandboxID == sandboxID && p.tag == tag && !exited {
 			out = append(out, id)
 		}
 	}
@@ -599,6 +602,9 @@ func (d *Daemon) serveStart(w http.ResponseWriter, r *http.Request, id string) {
 	d.mu.Unlock()
 
 	program := Program(EchoShell)
+	if slices.Equal(req.Cmd, []string{"sh", "-c", ":"}) {
+		program = func(*Proc) int { return 0 }
+	}
 	if programs != nil {
 		if chosen := programs(id, req.Cmd); chosen != nil {
 			program = chosen

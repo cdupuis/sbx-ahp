@@ -13,6 +13,7 @@ import (
 
 	"github.com/cdupuis/sbx-ahp/internal/catalog"
 	"github.com/cdupuis/sbx-ahp/internal/config"
+	"github.com/cdupuis/sbx-ahp/internal/runtimes"
 	"github.com/cdupuis/sbx-ahp/internal/sbx"
 	"github.com/cdupuis/sbx-ahp/internal/token"
 )
@@ -233,4 +234,21 @@ func newLogger(c config.Config, w io.Writer) *slog.Logger {
 
 func wakeBackends(c config.Config) map[string]bool {
 	return map[string]bool{"local": c.WakeLocal, "cloud": c.WakeCloud}
+}
+
+// catalogOptions are the options `serve` and `list` share. Only the local
+// daemon can hold sandboxes on a runtime that cannot keep processes running.
+func catalogOptions(clients []sbx.Client, c config.Config, env config.Env, log *slog.Logger) catalog.Options {
+	store, err := runtimes.Open(config.RuntimesFile(env.ConfigDir))
+	if err != nil {
+		log.Warn("Could not read the remembered sandbox runtimes; probing sandboxes again", "error", err)
+	}
+	return catalog.Options{
+		Backends: catalogBackends(clients, c),
+		Filter:   c.Sandboxes,
+		Logger:   log,
+		Wake:     wakeBackends(c),
+		Probe:    map[string]bool{"local": true},
+		Runtimes: store,
+	}
 }

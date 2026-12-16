@@ -76,6 +76,11 @@ func LockFile(configDir string) string {
 	return filepath.Join(configDir, "sbx-ahp", "instance.lock")
 }
 
+// RuntimesFile remembers which local sandboxes can keep a process running.
+func RuntimesFile(configDir string) string {
+	return filepath.Join(configDir, "sbx-ahp", "runtimes.json")
+}
+
 // InstallationIDFile holds the id that scopes this installation's cloud processes.
 func InstallationIDFile(configDir string) string {
 	return filepath.Join(configDir, "sbx-ahp", "installation-id")

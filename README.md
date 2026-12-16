@@ -69,13 +69,20 @@ it. Name a sandbox in a working directory or terminal `cwd` as
 `file:///sandboxes/<sandbox>/<path>`, where `<sandbox>` is a unique sandbox
 name or its backend-qualified id, such as `local:<id>`.
 
+Local sandboxes created on sbx's Docker Next runtime cannot keep an agent
+running. The API does not report a sandbox's runtime, so sbx-ahp starts
+`sh -c :` once in each running local sandbox with an agent: if the daemon
+refuses, `sbx-ahp list` shows the sandbox as unavailable. The answers are
+kept in `<config dir>/sbx-ahp/runtimes.json`.
+
 A stopped sandbox whose kits include one named like `claude-acp` is offered
-as an agent marked "(stopped)". The first session, terminal or file request
-for it starts the sandbox, which can take a minute, and then reads its agent
-as usual. A session created this way works in the sandbox root unless the
-client names a folder. `--wake-local=false` and `--wake-cloud` turn this off
-for local sandboxes and on for cloud ones; starting a cloud sandbox uses your
-cloud account.
+as an agent marked "(stopped)"; a local one only after sbx-ahp has seen it
+run on a runtime that keeps agents running. The first session, terminal or
+file request for it starts the sandbox, which can take a minute, and then
+reads its agent as usual. A session created this way works in the sandbox
+root unless the client names a folder. `--wake-local=false` and
+`--wake-cloud` turn this off for local sandboxes and on for cloud ones;
+starting a cloud sandbox uses your cloud account.
 
 `sbx-ahp token --rotate` replaces the token. The running gateway notices within
 two seconds and closes every connection.

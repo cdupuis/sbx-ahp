@@ -45,6 +45,19 @@ type Options struct {
 	// Wake lists the backends whose stopped sandboxes are offered and
 	// started on first use.
 	Wake map[string]bool
+	// Probe lists the backends whose sandboxes may be unable to keep a
+	// process running. With Runtimes set, each of their sandboxes is probed
+	// once while running; one that cannot is unavailable, and a stopped one
+	// is offered only after a probe succeeded.
+	Probe    map[string]bool
+	Runtimes Runtimes
+}
+
+// Runtimes remembers probe results by backend-qualified sandbox id.
+type Runtimes interface {
+	Lookup(id string) (longRunning, known bool)
+	Remember(id string, longRunning bool) error
+	Retain(backend string, ids map[string]bool) error
 }
 
 // Entry is a sandbox with its exposure, for `sbx-ahp list`.
@@ -60,6 +73,7 @@ type state struct {
 	retryAt     time.Time // a failed discovery retries after this
 	gen         int       // invalidates discoveries started for older digests
 	wokeAt      time.Time // lists fetched before this predate the wake
+	note        string    // why a stopped sandbox is not offered
 }
 
 // Catalog tracks sandboxes across backends.
@@ -155,6 +169,9 @@ func (c *Catalog) Entries() []Entry {
 			}
 		} else if st.sb.Status != sbx.StatusRunning {
 			e.Exposed, e.Reason = false, "the sandbox is "+string(st.sb.Status)
+			if st.note != "" {
+				e.Reason += "; " + st.note
+			}
 		}
 		out = append(out, e)
 	}
@@ -213,11 +230,14 @@ func (c *Catalog) poll(ctx context.Context, client sbx.Client) {
 		wasRunning := st.sb.Status == sbx.StatusRunning
 		st.sb.Name = info.Name
 		st.sb.Status = info.Status
+		st.note = ""
 		if info.Status != sbx.StatusRunning {
 			st.sb.Agent = Discovering{}
 			if info.Status == sbx.StatusStopped && c.opts.Wake[backend] {
 				if agent, kit, ok := guessACP(info.Kits); ok {
-					st.sb.Agent = Asleep{Agent: agent, Kit: kit}
+					if st.note = c.sleepNote(id); st.note == "" {
+						st.sb.Agent = Asleep{Agent: agent, Kit: kit}
+					}
 				}
 			}
 			continue
@@ -263,6 +283,74 @@ func (c *Catalog) poll(ctx context.Context, client sbx.Client) {
 	}
 	c.publishLocked()
 	c.mu.Unlock()
+	if c.probes(backend) {
+		ids := map[string]bool{}
+		for id := range seen {
+			ids[string(id)] = true
+		}
+		if err := c.opts.Runtimes.Retain(backend, ids); err != nil {
+			c.log.Debug("Could not forget the runtimes of deleted sandboxes", "backend", backend, "error", err)
+		}
+	}
+}
+
+func (c *Catalog) probes(backend string) bool {
+	return c.opts.Runtimes != nil && c.opts.Probe[backend]
+}
+
+// sleepNote says why a stopped sandbox with an ACP kit is not offered, or
+// returns "" when it is.
+func (c *Catalog) sleepNote(id SandboxID) string {
+	if !c.probes(id.Backend()) {
+		return ""
+	}
+	switch longRunning, known := c.opts.Runtimes.Lookup(string(id)); {
+	case !known:
+		return "sbx-ahp offers a stopped sandbox only after it has seen its runtime keep an agent running"
+	case !longRunning:
+		return noLongRunning
+	}
+	return ""
+}
+
+const noLongRunning = "its runtime (Docker Next) cannot keep an agent running"
+
+// checkRuntime makes a Ready agent unavailable when its sandbox cannot keep
+// a process running, probing the sandbox the first time.
+func (c *Catalog) checkRuntime(ctx context.Context, client sbx.Client, id SandboxID, agent AgentState) AgentState {
+	if _, ready := agent.(Ready); !ready || !c.probes(id.Backend()) {
+		return agent
+	}
+	longRunning, known := c.opts.Runtimes.Lookup(string(id))
+	if !known {
+		var err error
+		if longRunning, err = probeLongRunning(ctx, client, id.Raw()); err != nil {
+			c.log.Debug("Could not probe whether a sandbox keeps processes running", "sandbox_id", string(id), "error", err)
+			return agent
+		}
+		if err := c.opts.Runtimes.Remember(string(id), longRunning); err != nil {
+			c.log.Warn("Could not remember a sandbox's runtime", "sandbox_id", string(id), "error", err)
+		}
+	}
+	if !longRunning {
+		return Unavailable{Reason: noLongRunning}
+	}
+	return agent
+}
+
+// probeLongRunning starts a process that exits at once. The API refuses the
+// start when the sandbox's runtime cannot keep a process running.
+func probeLongRunning(ctx context.Context, client sbx.Client, id string) (bool, error) {
+	pctx, cancel := context.WithTimeout(ctx, discoveryTimeout)
+	defer cancel()
+	_, err := client.Start(pctx, id, sbx.ProcessSpec{Argv: []string{"sh", "-c", ":"}, Label: "sbx-ahp probe"})
+	switch {
+	case errors.Is(err, sbx.ErrNoLongRunningProcesses):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return true, nil
 }
 
 func isDiscovering(a AgentState) bool { _, ok := a.(Discovering); return ok }
@@ -291,6 +379,7 @@ func filterBackendMatches(f, backend string) bool {
 func (c *Catalog) discover(ctx context.Context, client sbx.Client, id SandboxID, gen int) {
 	defer c.inflight.Done()
 	agent, retry := discoverAgent(ctx, client, id.Raw())
+	agent = c.checkRuntime(ctx, client, id, agent)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -522,6 +611,7 @@ func (c *Catalog) wake(ctx context.Context, id SandboxID) (Launch, error) {
 		return Launch{}, fmt.Errorf("could not start the sandbox: %w", err)
 	}
 	agent, _ := discoverAgent(ctx, client, id.Raw())
+	agent = c.checkRuntime(ctx, client, id, agent)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	st := c.states[id]

@@ -72,7 +72,10 @@ so a forgotten session does not keep a cloud sandbox running indefinitely.
 anyone with the token can start a stopped sandbox that sbx-ahp offers, as
 `sbx run` would. Only sandboxes selected by `--sandbox` whose kit names end in
 `-acp` are offered, and a start is the only action taken before the sandbox
-runs; its agent is then discovered like any other.
+runs; its agent is then discovered like any other. To tell which local
+sandboxes can keep an agent running, sbx-ahp starts the fixed command
+`sh -c :` once in each running local sandbox with an agent and records only
+the sandbox id and the answer, in `<config dir>/sbx-ahp/runtimes.json` (mode `0600`).
 
 Out of scope: an attacker who already runs code on the host as you, and an
 escape from a sandbox into the host, which sbx must prevent. sbx-ahp trusts

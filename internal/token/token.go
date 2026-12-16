@@ -220,39 +220,45 @@ func LoadOrCreate(path string) (string, error) {
 
 // Rotate replaces the token file with a new token, atomically.
 func Rotate(path string) (string, error) {
-	dir := filepath.Dir(path)
-	if err := ensureDir(dir); err != nil {
-		return "", err
-	}
 	tok, err := Generate()
 	if err != nil {
 		return "", err
 	}
-	f, err := os.CreateTemp(dir, ".token-*")
-	if err != nil {
+	if err := ReplacePrivate(path, []byte(tok+"\n")); err != nil {
 		return "", err
+	}
+	return tok, nil
+}
+
+// ReplacePrivate atomically replaces path with a 0600 file holding content,
+// creating its directory with mode 0700 when it is missing.
+func ReplacePrivate(path string, content []byte) error {
+	dir := filepath.Dir(path)
+	if err := ensureDir(dir); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*")
+	if err != nil {
+		return err
 	}
 	tmp := f.Name()
 	defer os.Remove(tmp)
 	if err := f.Chmod(0o600); err != nil {
 		f.Close()
-		return "", err
+		return err
 	}
-	if _, err := f.WriteString(tok + "\n"); err != nil {
+	if _, err := f.Write(content); err != nil {
 		f.Close()
-		return "", err
+		return err
 	}
 	if err := f.Sync(); err != nil {
 		f.Close()
-		return "", err
+		return err
 	}
 	if err := f.Close(); err != nil {
-		return "", err
+		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		return "", err
-	}
-	return tok, nil
+	return os.Rename(tmp, path)
 }
 
 // Fingerprint identifies one version of a file, so a watcher can tell when it

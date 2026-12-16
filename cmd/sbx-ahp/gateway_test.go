@@ -41,7 +41,18 @@ type report struct{ sandbox, text string }
 
 // newGateway starts serve against a fake daemon with one running sandbox per
 // id, each named after its id and declaring the Claude ACP agent.
-func newGateway(t *testing.T, sandboxes ...string) *gateway {
+func newGateway(t *testing.T, ids ...string) *gateway {
+	t.Helper()
+	var sandboxes []fakesbx.Sandbox
+	for _, id := range ids {
+		sandboxes = append(sandboxes, fakesbx.Sandbox{ID: id, Name: id, Kits: claudeKits(t), WorkingDir: "/work/" + id})
+	}
+	return startGateway(t, sandboxes...)
+}
+
+// startGateway starts serve against a fake daemon holding sandboxes. Serve
+// listens only after it has discovered their agents.
+func startGateway(t *testing.T, sandboxes ...fakesbx.Sandbox) *gateway {
 	t.Helper()
 	g := &gateway{t: t, d: fakesbx.New(t), agents: map[string]fakeacp.Config{}, changed: make(chan struct{})}
 	g.d.Programs = func(sandboxID string, argv []string) fakesbx.Program {
@@ -59,8 +70,8 @@ func newGateway(t *testing.T, sandboxes ...string) *gateway {
 			return fakeacp.Run(c, p.Stdin, p.Stdout, p.Done)
 		}
 	}
-	for _, id := range sandboxes {
-		g.d.AddSandbox(fakesbx.Sandbox{ID: id, Name: id, Kits: claudeKits(t), WorkingDir: "/work/" + id})
+	for _, sb := range sandboxes {
+		g.d.AddSandbox(sb)
 	}
 	socket := g.d.ServeUnix()
 	dir := privateDir(t)
@@ -1071,27 +1082,24 @@ func TestGatewayPromptBeforeReady(t *testing.T) {
 }
 
 func TestGatewayBackendWithoutProcesses(t *testing.T) {
-	g := newGateway(t)
-	g.d.AddSandbox(fakesbx.Sandbox{ID: "dn", Name: "dn", Kits: claudeKits(t), NoProcesses: true})
-	c := g.client("docker-next")
-	c.next(func(ev ahp.ClientEvent) bool {
-		a, ok := ev.Event.(ahp.SubscriptionEventAction)
-		_, agents := a.Envelope.Action.Value.(*ahptypes.RootAgentsChangedAction)
-		return ok && agents
-	})
-	s, lifecycle := c.session("")
-	if lifecycle != ahptypes.SessionLifecycleFailed {
-		t.Fatalf("lifecycle %s", lifecycle)
+	g := startGateway(t,
+		fakesbx.Sandbox{ID: "dn", Name: "dn", Kits: claudeKits(t), NoProcesses: true},
+		fakesbx.Sandbox{ID: "a", Name: "a", Kits: claudeKits(t)})
+	root, _, err := g.client("docker-next").Subscribe(context.Background(), ahptypes.RootResourceURI)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if e := c.sessionState(s).CreationError; e == nil || !strings.Contains(e.Message, "cannot keep a process running") {
-		t.Fatalf("creation error %+v", e)
+	if agents := root.Snapshot.State.Root.Agents; len(agents) != 1 || agents[0].DisplayName != "claude · a" {
+		t.Fatalf("agents %+v", agents)
 	}
 }
 
 func TestGatewayWakesStoppedSandbox(t *testing.T) {
-	g := newGateway(t)
-	g.d.AddSandbox(fakesbx.Sandbox{ID: "z", Name: "z", Status: "stopped", Kits: claudeKits(t), WorkingDir: "/work/z"})
+	g := startGateway(t,
+		fakesbx.Sandbox{ID: "z", Name: "z", Kits: claudeKits(t), WorkingDir: "/work/z"},
+		fakesbx.Sandbox{ID: "unseen", Name: "unseen", Status: "stopped", Kits: claudeKits(t)})
 	c := g.client("waker")
+	g.d.SetStatus("z", "stopped")
 	c.next(func(ev ahp.ClientEvent) bool {
 		a, ok := ev.Event.(ahp.SubscriptionEventAction)
 		changed, _ := a.Envelope.Action.Value.(*ahptypes.RootAgentsChangedAction)

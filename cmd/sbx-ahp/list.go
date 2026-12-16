@@ -39,7 +39,7 @@ func list(ctx context.Context, args []string, env config.Env, factory clientFact
 	if code := checkFeatures(ctx, clients, c, env, stderr); code != exitOK {
 		return code
 	}
-	cat := catalog.New(catalog.Options{Backends: catalogBackends(clients, c), Filter: c.Sandboxes, Logger: slog.New(slog.DiscardHandler), Wake: wakeBackends(c)})
+	cat := catalog.New(catalogOptions(clients, c, env, slog.New(slog.DiscardHandler)))
 	cat.PollOnce(ctx, initialDiscovery)
 	entries := []listEntry{}
 	for _, e := range cat.Entries() {

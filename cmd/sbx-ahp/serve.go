@@ -94,13 +94,9 @@ func serve(ctx context.Context, args []string, env config.Env, factory clientFac
 	launcher := &session.Launcher{Clients: byBackend, Version: readBuild().version, Logger: log}
 	terminals := &terminal.Starter{Clients: byBackend, Logger: log}
 	var h *host.Host
-	cat := catalog.New(catalog.Options{
-		Backends: catalogBackends(clients, c),
-		Filter:   c.Sandboxes,
-		Publish:  func(list []catalog.Sandbox) { h.SetSandboxes(list) },
-		Logger:   log,
-		Wake:     wakeBackends(c),
-	})
+	catOpts := catalogOptions(clients, c, env, log)
+	catOpts.Publish = func(list []catalog.Sandbox) { h.SetSandboxes(list) }
+	cat := catalog.New(catOpts)
 	hostCtx, stopHost := context.WithCancel(context.Background())
 	defer stopHost()
 	h = host.New(host.Options{

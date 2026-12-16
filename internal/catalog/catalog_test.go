@@ -2,8 +2,11 @@ package catalog_test
 
 import (
 	"context"
+	"maps"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -279,5 +282,116 @@ func TestStoppedSandboxNotOfferedWithoutWake(t *testing.T) {
 		if e.ID == "local:s1" && (e.Exposed || e.Reason != "the sandbox is stopped") {
 			t.Fatalf("s1 entry %+v", e)
 		}
+	}
+}
+
+type memRuntimes struct {
+	mu sync.Mutex
+	m  map[string]bool
+}
+
+func (r *memRuntimes) Lookup(id string) (bool, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v, ok := r.m[id]
+	return v, ok
+}
+
+func (r *memRuntimes) Remember(id string, v bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.m[id] = v
+	return nil
+}
+
+func (r *memRuntimes) Retain(backend string, ids map[string]bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	maps.DeleteFunc(r.m, func(id string, _ bool) bool { return strings.HasPrefix(id, backend+":") && !ids[id] })
+	return nil
+}
+
+func (r *memRuntimes) snapshot() map[string]bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.m)
+}
+
+// probing returns a catalog that tests drive with PollOnce, which waits for
+// the discoveries each poll starts.
+func probing(t *testing.T, d *fakesbx.Daemon, mem *memRuntimes) *catalog.Catalog {
+	t.Helper()
+	local, err := sbx.NewLocal(d.ServeUnix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return catalog.New(catalog.Options{
+		Backends: []catalog.Backend{{Client: local, PollInterval: poll}},
+		Wake:     map[string]bool{"local": true}, Probe: map[string]bool{"local": true}, Runtimes: mem,
+	})
+}
+
+func probes(d *fakesbx.Daemon, id string) int {
+	n := 0
+	for _, s := range d.Started() {
+		if s.SandboxID == id && slices.Equal(s.Argv, []string{"sh", "-c", ":"}) {
+			n++
+		}
+	}
+	return n
+}
+
+func entry(t *testing.T, c *catalog.Catalog, id string) catalog.Entry {
+	t.Helper()
+	for _, e := range c.Entries() {
+		if string(e.ID) == id {
+			return e
+		}
+	}
+	t.Fatalf("no entry %s", id)
+	return catalog.Entry{}
+}
+
+func TestProbeRuntime(t *testing.T) {
+	d := fakesbx.New(t)
+	d.AddSandbox(fakesbx.Sandbox{ID: "dn", Name: "dn", Digests: []string{"d1"}, Kits: claudeKits(t), NoProcesses: true})
+	d.AddSandbox(fakesbx.Sandbox{ID: "rt", Name: "rt", Digests: []string{"d1"}, Kits: claudeKits(t)})
+	d.AddSandbox(fakesbx.Sandbox{ID: "unseen", Name: "unseen", Status: "stopped", Kits: claudeKits(t)})
+	d.AddSandbox(fakesbx.Sandbox{ID: "known", Name: "known", Status: "stopped", Kits: claudeKits(t)})
+	mem := &memRuntimes{m: map[string]bool{"local:known": true, "local:deleted": true}}
+	c := probing(t, d, mem)
+	pollOnce := func() { c.PollOnce(context.Background(), 5*time.Second) }
+	pollOnce()
+
+	if _, ready := entry(t, c, "local:rt").Agent.(catalog.Ready); !ready {
+		t.Fatalf("rt entry %+v", entry(t, c, "local:rt"))
+	}
+	if e := entry(t, c, "local:dn"); e.Exposed || !strings.Contains(e.Reason, "Docker Next") {
+		t.Fatalf("dn entry %+v", e)
+	}
+	if e := entry(t, c, "local:unseen"); e.Exposed || !strings.Contains(e.Reason, "only after it has seen") {
+		t.Fatalf("unseen entry %+v", e)
+	}
+	if e := entry(t, c, "local:known"); !e.Exposed {
+		t.Fatalf("remembered stopped sandbox not offered: %+v", e)
+	}
+	if got := mem.snapshot(); len(got) != 3 || !got["local:rt"] || got["local:dn"] || !got["local:known"] {
+		t.Fatalf("remembered %v", got)
+	}
+
+	d.SetKits("rt", map[string][]byte{"claude-acp": descriptor(t, "../kitacp/testdata/claude-acp.yaml")}, "d2")
+	pollOnce()
+	d.SetKits("rt", claudeKits(t), "d3")
+	pollOnce()
+	if _, ready := entry(t, c, "local:rt").Agent.(catalog.Ready); !ready {
+		t.Fatalf("rt after its kits changed back: %+v", entry(t, c, "local:rt"))
+	}
+	d.SetStatus("rt", "stopped")
+	pollOnce()
+	if _, asleep := entry(t, c, "local:rt").Agent.(catalog.Asleep); !asleep {
+		t.Fatalf("stopped rt entry %+v", entry(t, c, "local:rt"))
+	}
+	if n := probes(d, "rt"); n != 1 {
+		t.Fatalf("rt probed %d times, want 1", n)
 	}
 }
