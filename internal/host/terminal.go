@@ -13,12 +13,14 @@ import (
 )
 
 const (
-	terminalScheme      = "ahp-terminal:/"
 	terminalContentKeep = 256 << 10
 	terminalCutWindow   = 4 << 10
 )
 
-var terminalIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+// terminalURIPattern accepts the client-chosen terminal URI: ahp-terminal:/
+// as the spec names it, or another *-terminal scheme such as VS Code's
+// agenthost-terminal:/.
+var terminalURIPattern = regexp.MustCompile(`^[a-z][a-z0-9.+-]*-terminal:/[A-Za-z0-9._-]{1,128}$`)
 
 // TerminalStart is what a TerminalStarter needs to start a shell.
 type TerminalStart struct {
@@ -65,8 +67,7 @@ func (h *Host) runningTerminalsOn(id catalog.SandboxID) int {
 }
 
 func (h *Host) createTerminal(r *request, p ahptypes.CreateTerminalParams) *rpcErr {
-	id, ok := strings.CutPrefix(p.Channel, terminalScheme)
-	if !ok || !terminalIDPattern.MatchString(id) {
+	if !terminalURIPattern.MatchString(p.Channel) {
 		return invalidParams("channel must be ahp-terminal:/<id> with 1 to 128 characters from [A-Za-z0-9._-]")
 	}
 	if _, exists := h.channels[p.Channel]; exists || h.pendingTerminals[p.Channel] {

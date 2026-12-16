@@ -804,6 +804,12 @@ func TestGatewayTerminals(t *testing.T) {
 	if err := c.createTerminal(ahptypes.CreateTerminalParams{Channel: "ahp-terminal:/t1", Claim: clientClaim("term"), Cwd: &cwd}); err != nil {
 		t.Fatal(err)
 	}
+	if err := c.createTerminal(ahptypes.CreateTerminalParams{Channel: "agenthost-terminal:/2480636f-4661-49dd-b3fe-d6b118ee3bd4", Claim: clientClaim("term"), Cwd: &cwd}); err != nil {
+		t.Fatalf("VS Code's terminal URI: %v", err)
+	}
+	if err := c.createTerminal(ahptypes.CreateTerminalParams{Channel: "ahp-session:/x", Claim: clientClaim("term"), Cwd: &cwd}); err == nil {
+		t.Fatal("a session URI was accepted as a terminal")
+	}
 	ev := c.next(func(ev ahp.ClientEvent) bool {
 		_, typ, ok := actionOf(ev)
 		return ok && typ == ahptypes.ActionTypeRootTerminalsChanged
@@ -853,7 +859,7 @@ func TestGatewayTerminals(t *testing.T) {
 			t.Fatalf("terminal %d in b: %v", i, err)
 		}
 	}
-	if err := c.createTerminal(ahptypes.CreateTerminalParams{Channel: "ahp-terminal:/b4", Claim: claim}); err == nil || !strings.Contains(err.Error(), "limit of 4 terminals") {
+	if err := c.createTerminal(ahptypes.CreateTerminalParams{Channel: "agenthost-terminal:/b4", Claim: claim}); err == nil || !strings.Contains(err.Error(), "limit of 4 terminals") {
 		t.Fatalf("fifth terminal: %v", err)
 	}
 	if err := c.Request(ctx, "disposeTerminal", ahptypes.DisposeTerminalParams{Channel: "ahp-terminal:/b0"}, nil); err != nil {

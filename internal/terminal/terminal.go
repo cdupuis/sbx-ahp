@@ -52,7 +52,7 @@ func (s *Starter) StartTerminal(ctx context.Context, start host.TerminalStart) (
 	}
 	cctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	id := strings.TrimPrefix(start.URI, "ahp-terminal:/")
+	_, id, _ := strings.Cut(start.URI, ":/")
 	proc, err := client.Start(cctx, start.Sandbox.Raw(), sbx.ProcessSpec{
 		Argv: []string{"sh", "-c", shellScript}, WorkingDir: start.WorkingDir,
 		PTY: &sbx.TermSize{Rows: start.Rows, Cols: start.Cols}, Label: "sbx-ahp terminal " + id,
